@@ -41,6 +41,7 @@
 #include "zzz_pure.hpp"
 #include "generated/python_view.hpp"
 #include "generated/contracts.hpp"
+#include "generated/mcp_http.hpp"
 
 namespace {
 constexpr const char* kBridgeName = "zzz-native-bridge";
@@ -2037,7 +2038,7 @@ void ServeConnection(SOCKET client, uint64_t generation) {
     } else if (request.malformed || !complete) {
         status = 400;
         payload = ErrorJson("bad_request", "请求不完整或格式非法");
-    } else if (request.method != "POST") {
+    } else if (request.method != "POST" && request.path != "/mcp") {
         status = 405;
         payload = ErrorJson("method_not_allowed", "本桥所有工具路由都要求 POST");
     } else if (const char* guard = g_state.VerifyRequest(request)) {
@@ -2047,10 +2048,25 @@ void ServeConnection(SOCKET client, uint64_t generation) {
                                       : std::strcmp(guard, "bad_host") == 0
                                             ? "Host 头不符合本桥监听地址"
                                             : "拒绝携带浏览器来源头的请求");
+    } else if (request.path == "/mcp" && request.method != "POST") {
+        status = 405;
+        payload = ErrorJson("method_not_allowed", "MCP 端点只接受 POST");
     } else {
         ToolResponse response;
         try {
-            HandleTool(request.path, request.body, response);
+            if (request.path == "/mcp") {
+                const auto reply = pudding::mcp::Handle(
+                    request.body, request.mcpProtocolVersion,
+                    [](const std::string& route, const std::string& body) {
+                        ToolResponse tool;
+                        HandleTool(route, body, tool);
+                        return pudding::mcp::HttpReply{tool.status, tool.json};
+                    });
+                response.status = reply.status;
+                response.json = reply.body;
+            } else {
+                HandleTool(request.path, request.body, response);
+            }
         } catch (...) {
             // 不吞异常假装成功；连接层兜底转为 500。
             response.status = 500;
@@ -2059,7 +2075,7 @@ void ServeConnection(SOCKET client, uint64_t generation) {
         status = response.status;
         payload = response.json;
     }
-    std::string out = BuildHttpResponse(status, payload);
+    std::string out = BuildHttpResponse(status, payload, status == 405 && request.path == "/mcp");
     SendAll(client, out);
     ::closesocket(client);
     g_state.jobs.ForgetExpired();

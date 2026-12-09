@@ -3,10 +3,10 @@
 Pudding 与用户自己启动的绝区零一条龙（ZenlessZoneZero-OneDragon）
 GUI 进程之间的本机桥。桥是一个原生 C++ DLL（`zzz_bridge.dll`），由
 `zzz_injector.exe` 注入到用户明确指定的现存进程，在宿主进程内监听
-`127.0.0.1:23101`，通过 Pudding 插件清单（`.pudding-plugin/plugin.json`）
-注册为 `zzz.http.*` 七个业务 HTTP 工具与三个披露／缺口工具。
+`127.0.0.1:23101`，通过 Pudding 插件清单（`.pudding-plugin/manifest.json`）
+注册为 `plugin.zzz.*`，提供状态、目录、配置及已授权的任务调用。
 
-本桥**不是** MCP 服务，也不连接任何上游 MCP；旧版 23001 端口的 MCP 入口已废弃。
+Streamable HTTP 入口为 `http://127.0.0.1:23101/mcp`。
 
 ## 组成
 
@@ -93,7 +93,7 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
    `start-service.ps1 -TargetPid <PID>` 是同样的入口。注入前校验双方 x64、宿主已
    加载 `python3xx.dll`；同路径 DLL 已加载时跳过重复注入直接走控制面；注入后
    通过 `/status` 验证桥已定位到唯一 `ZContext` 才算成功。
-4. Pudding 侧重载扩展，`zzz.http.status` 可用即连接成功。
+4. 桥启动后启用或重载 Pudding 插件，`plugin.zzz.status` 可用即连接成功。
 
 ## 支持形态与限制
 
@@ -118,7 +118,7 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 - 所有宿主读写经已加载 PySide6 的 context 队列投递到 GUI 主线程闭包内完成；
   排队超时跳过、执行中超时如实报 unknown，均不自动重试。闭包只触碰固定
   白名单属性与方法。
-- 游戏执行只发生在用户明确调用 `zzz.http.api.invoke`（method=run/stop）时；
+- 游戏执行只发生在用户明确调用 `plugin.zzz.api.invoke`（method=run/stop）时；
   `accepted/submitted` 只代表请求已提交，不代表执行完成。`stop_running` 是
   逻辑停止（运行状态机收口），不代表后台工作线程已结束；确认窗口内未观察到
   停止则如实返回 `unknown`。
@@ -173,7 +173,7 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 
 运行时结构检查是独立的按需缺口入口，必须说明本轮常规接口的具体缺口证据；不随状态读取自动解锁，不作为常态操作或快捷任务准备。Python 桥只检查静态字典与参数元数据，MaaEnd 只检查已有后端 JSON 结构，不返回原始凭据、不执行未知方法或属性。
 
-公共实现维护在 `packages/bridge-disclosure/`，从插件清单生成本插件 `bridge/generated/`；独立拆仓构建使用随插件维护的生成文件。`bridge/build.cmd --production` 仅编译产品原生文件，不构建或运行夹具。构建与缺口结构检查不构成真实宿主或游戏执行验收。
+公共实现维护在 `packages/bridge-disclosure/`，从 `bridge/tools.json` 和插件清单生成本插件 `bridge/generated/`；独立拆仓构建使用随插件维护的生成文件。`bridge/build.cmd --production` 仅编译产品原生文件，不构建或运行夹具。构建与缺口结构检查不构成真实宿主或游戏执行验收。
 
 
 动态补足还提供动作预览、一次性方法调用和已有字段修改。必须先取得桥根据真实目录缺口签发的凭据及现场成员凭据；预览不执行，执行只能提交绑定本次会话和参数的一次性计划，最长五分钟有效，重连清空。动态写工具保持按需、高风险、串行、禁止无人值守和自动重试，不进入常态流程或快捷任务。已有业务接口和明确限制继续生效，具体边界见源码公共模块说明。

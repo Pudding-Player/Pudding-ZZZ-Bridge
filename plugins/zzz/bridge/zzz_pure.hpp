@@ -464,6 +464,7 @@ struct HttpRequest {
     std::string origin;
     std::string referer;
     std::string token;
+    std::string mcpProtocolVersion;
     size_t contentLength = 0;
     bool headerComplete = false;
     bool tooLarge = false;
@@ -515,6 +516,7 @@ inline bool ParseHttpRequest(const std::string& raw, HttpRequest& out) {
         else if (name == "origin") out.origin = value;
         else if (name == "referer") out.referer = value;
         else if (name == "x-pudding-token") out.token = value;
+        else if (name == "mcp-protocol-version") out.mcpProtocolVersion = value;
         else if (name == "content-length") {
             unsigned long long parsed = 0;
             try {
@@ -540,6 +542,7 @@ inline bool ParseHttpRequest(const std::string& raw, HttpRequest& out) {
 inline const char* StatusText(int status) {
     switch (status) {
         case 200: return "OK";
+        case 202: return "Accepted";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
         case 403: return "Forbidden";
@@ -555,10 +558,11 @@ inline const char* StatusText(int status) {
     }
 }
 
-inline std::string BuildHttpResponse(int status, const std::string& json) {
+inline std::string BuildHttpResponse(int status, const std::string& json, bool allowPost = false) {
     std::string head = "HTTP/1.1 " + std::to_string(status) + " " + StatusText(status) + "\r\n";
     head += "Content-Type: application/json; charset=utf-8\r\n";
     head += "Content-Length: " + std::to_string(json.size()) + "\r\n";
+    if (allowPost) head += "Allow: POST\r\n";
     head += "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
     return head + json;
 }
