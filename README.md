@@ -6,7 +6,7 @@
 
 [Pudding](https://github.com/Pudding-Player/Pudding) 接入 ZZZ一条龙（绝区零）的原生桥与插件。
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/C%2B%2B-blue.svg)
+[![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/C%2B%2B-blue.svg)
 
 [Pudding 主仓](https://github.com/Pudding-Player/Pudding) · [ZZZ一条龙](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon) · [插件说明](plugins/zzz/README.md)
 
@@ -37,4 +37,4 @@ plugins\zzz\bridge\build.cmd --production
 
 ## 许可
 
-本仓库以 [GNU GPL v3.0（GPL-3.0-only）](LICENSE) 发布，Copyright © 2026 Pudding contributors。ZZZ一条龙与第三方依赖分别遵循其原许可与资源使用条件。
+本仓库以 [GPL v3](LICENSE) 发布，Copyright © 2026 Pudding contributors。ZZZ一条龙与第三方依赖分别遵循其原许可与资源使用条件。
