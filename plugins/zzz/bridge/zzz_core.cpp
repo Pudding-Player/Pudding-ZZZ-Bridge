@@ -45,7 +45,7 @@
 
 namespace {
 constexpr const char* kBridgeName = "zzz-native-bridge";
-constexpr const char* kBridgeVersion = "0.5.0";
+constexpr const char* kBridgeVersion = pudding::disclosure::kMcpServerVersion;
 constexpr DWORD kDispatchWaitMs = 15000;
 constexpr DWORD kStopPollTotalMs = 2000;
 constexpr int kPyEq = 2;  // Py_EQ

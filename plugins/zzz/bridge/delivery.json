@@ -1,0 +1,6 @@
+{
+  "files": ["README.md", "start-bridge.ps1", "version.json"],
+  "headers": ["disclosure.hpp", "mcp_http.hpp", "python_view.hpp"],
+  "fallbackTools": ["host.inspect", "host.prepare", "host.invoke", "host.set"],
+  "fallbackGuidance": "仅补足本轮常规接口缺口；先取得桥签发的 gapId、现场 memberId 并预览，不作为常规使用。"
+}

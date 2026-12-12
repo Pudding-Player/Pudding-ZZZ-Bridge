@@ -80,6 +80,11 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 
 ## 使用流程
 
+在 Pudding 中通过「工具与扩展 → 插件 → 检查更新」打开[插件发布页](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge/releases)。
+停用插件后导入新版交付目录，按下面的连接步骤重新启用。交付目录的 `bridge-package.json` 记录包内文件的大小和 SHA-256，原生文件另附校验值。
+
+随包说明见[连接与任务](skills/zzz-assistant/SKILL.md)及[操作手册](skills/zzz-operator/SKILL.md)。
+
 1. 用户自己启动绝区零一条龙 GUI（源码或带 `src`+runtime 的发布包）。
 2. 在宿主与 Pudding 两侧设置相同的令牌环境变量（默认名 `ZZZ_BRIDGE_TOKEN`，
    可见 ASCII，≥16 字符）。Pudding 侧的插件清单通过
@@ -90,7 +95,8 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
    zzz_injector.exe --pid <一条龙GUI进程PID> [--token-env ZZZ_BRIDGE_TOKEN] [--port 23101]
    ```
 
-   `start-service.ps1 -TargetPid <PID>` 是同样的入口。注入前校验双方 x64、宿主已
+   在交付目录中运行 `./start-bridge.ps1 -TargetProcessId <PID>`。开发目录的脚本入口为
+   `./start-service.ps1 -TargetPid <PID>`。连接前校验双方 x64、宿主已
    加载 `python3xx.dll`；同路径 DLL 已加载时跳过重复注入直接走控制面；注入后
    通过 `/status` 验证桥已定位到唯一 `ZContext` 才算成功。
 4. 桥启动后启用或重载 Pudding 插件，`plugin.zzz.status` 可用即连接成功。

@@ -2,7 +2,8 @@
   "schemaVersion": 2,
   "id": "zzz",
   "name": "绝区零一条龙反射桥",
-  "version": "0.5.0",
+  "version": "0.5.1",
+  "versionUrl": "https://raw.githubusercontent.com/Pudding-Player/Pudding-ZZZ-Bridge/main/plugins/zzz/version.json",
   "description": "通过注入用户自己启动的绝区零一条龙 GUI 进程的原生 C++ 反射桥（127.0.0.1:23101），查询应用目录、读写已缓存配置，并按用户明确指令提交或停止自动化应用。桥只反射真实 ZContext，不自动运行任务。",
   "skills": [
     "./skills"
