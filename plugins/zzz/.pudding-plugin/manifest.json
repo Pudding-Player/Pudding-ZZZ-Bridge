@@ -11,7 +11,11 @@
     "revision": "919db6c22235841bb5e4ab60018b345285ab16db",
     "publishedAt": "2026-12-05",
     "bytes": 21611935,
-    "sha256": "0cb21e92c8a364be413af773a7bcbae349a6e0378aebdcb1db026ed144467a76"
+    "sha256": "0cb21e92c8a364be413af773a7bcbae349a6e0378aebdcb1db026ed144467a76",
+    "urls": [
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.5.1/zzz-0.5.1-source.tar.gz",
+      "https://codeload.github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/tar.gz/919db6c22235841bb5e4ab60018b345285ab16db"
+    ]
   },
   "skills": [
     "./skills"
