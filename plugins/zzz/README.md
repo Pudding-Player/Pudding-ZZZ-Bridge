@@ -1,10 +1,6 @@
-# 绝区零一条龙原生反射桥（zzz）
+# 绝区零一条龙
 
-Pudding 与用户自己启动的绝区零一条龙（ZenlessZoneZero-OneDragon）
-GUI 进程之间的本机桥。桥是一个原生 C++ DLL（`zzz_bridge.dll`），由
-`zzz_injector.exe` 注入到用户明确指定的现存进程，在宿主进程内监听
-`127.0.0.1:23101`，通过 Pudding 插件清单（`.pudding-plugin/manifest.json`）
-注册为 `plugin.zzz.*`，提供状态、目录、配置及已授权的任务调用。
+在 Pudding 中连接已启动的绝区零一条龙（ZenlessZoneZero-OneDragon），查看应用、实例和运行记录，调整配置并执行已授权的任务。
 
 Streamable HTTP 入口为 `http://127.0.0.1:23101/mcp`。
 

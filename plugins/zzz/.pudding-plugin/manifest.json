@@ -1,10 +1,10 @@
 {
   "schemaVersion": 2,
   "id": "zzz",
-  "name": "绝区零一条龙反射桥",
+  "name": "绝区零一条龙",
   "version": "0.5.1",
   "versionUrl": "https://raw.githubusercontent.com/Pudding-Player/Pudding-ZZZ-Bridge/main/plugins/zzz/version.json",
-  "description": "连接已启动的绝区零一条龙，查看应用、实例和运行记录，管理已加载的设置与执行顺序。可按指令运行一条龙或独立应用、暂停、继续和停止。",
+  "description": "查看应用、实例和运行记录，调整设置和执行顺序，运行一条龙或单个应用。",
   "officialSource": {
     "repository": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
     "version": "v2.6.2",

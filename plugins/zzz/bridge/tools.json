@@ -2,8 +2,8 @@
   {
     "path": "/status",
     "name": "status",
-    "title": "桥与宿主状态",
-    "description": "查询反射桥与绝区零一条龙宿主的整体状态：附着情况、实例列表、当前运行状态、最近运行结果与应用目录 hash。其余操作以本次返回的 catalogHash 作为乐观并发依据。",
+    "title": "绝区零一条龙状态",
+    "description": "查询绝区零一条龙的连接状态、实例列表、运行状态、最近运行结果和应用目录摘要。其余操作使用本次返回的 catalogHash 核对目录是否发生变化。",
     "inputSchema": {
       "type": "object",
       "properties": {},
