@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 # The legacy MCP service (port 23001) is retired; this entry never starts the target
 # and never writes into the target install directory.
 
-$bridgeDir = Join-Path $PSScriptRoot '..\..\..\target\bridge\zzz'
+$bridgeDir = Join-Path $PSScriptRoot '..\..\target\bridge\zzz'
 $injector = Join-Path $bridgeDir 'zzz_injector.exe'
 if (-not (Test-Path -LiteralPath $injector -PathType Leaf)) {
     throw "Injector not found at $injector. Run plugins/zzz/bridge/build.cmd first."

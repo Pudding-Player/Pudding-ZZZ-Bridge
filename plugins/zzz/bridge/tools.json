@@ -14,7 +14,7 @@
     "path": "/catalog/search",
     "name": "catalog.search",
     "title": "搜索应用目录",
-    "description": "按应用 ID 或名称搜索绝区零一条龙已注册的应用目录，返回可独立运行的应用、默认组应用标记与账号实例列表，以及当前 catalogHash。",
+    "description": "按应用 ID 或名称搜索，默认展示可独立运行的应用和一条龙组合入口。返回当前实例、整组实例范围和 catalogHash。普通内部应用仅在 includeInternal 时展示。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -34,13 +34,22 @@
     "path": "/catalog/describe",
     "name": "catalog.describe",
     "title": "查看应用详情",
-    "description": "查看单个已注册应用的详情：名称、分组标记、是否需要通知，以及当前配置的字段清单（类型、是否敏感、是否允许通过本桥修改）与配置 hash。",
+    "description": "查看应用来源、工厂模块、内置应用的源码相对路径、指定实例的运行记录、已加载配置组和字段。未指定实例时使用当前实例，未指定分组时优先默认组。运行记录的 status 为 0 等待、1 成功、2 失败、3 运行中，缓存可能早于本次提交。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "appId": {
           "type": "string",
           "description": "应用 ID，来自 catalog.search"
+        },
+        "instanceIdx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "目录中的账号实例编号"
+        },
+        "groupId": {
+          "type": "string",
+          "description": "目录中的应用组 ID"
         }
       },
       "required": [
@@ -83,15 +92,20 @@
   {
     "path": "/api/invoke",
     "name": "api.invoke",
-    "title": "提交或停止应用",
-    "description": "向宿主提交运行一个已注册的非内部应用（method=run），或停止当前任务（method=stop）。run 只返回是否已提交（accepted），不代表执行完成；stop 核对停止状态，确认窗口内未停止则如实返回 unknown。必须携带最新的 catalogHash。",
+    "title": "运行、暂停、继续或停止",
+    "description": "run 在当前实例运行一个独立应用。runGroup 按宿主已有的一条龙设置及实例范围提交整个组合，先核对 group.read 和目录，不修改设置。两者的 accepted 只代表提交。pause 和 resume 分别确认暂停与继续，stop 仅确认逻辑停止。",
     "inputSchema": {
       "type": "object",
       "oneOf": [
         {
           "properties": {
             "method": {
-              "const": "stop"
+              "enum": [
+                "stop",
+                "pause",
+                "resume",
+                "runGroup"
+              ]
             },
             "catalogHash": {
               "type": "string"
@@ -117,11 +131,11 @@
             },
             "instanceIdx": {
               "type": "integer",
-              "description": "账号实例下标，来自目录实例列表"
+              "description": "必须为当前实例编号。独立应用沿用当前实例，不能靠此参数切换账号。"
             },
             "groupId": {
               "type": "string",
-              "description": "应用组 ID，省略时为 one_dragon"
+              "description": "留空沿用宿主默认组。其他组必须是此应用和当前实例已加载的配置组。"
             }
           },
           "required": [
@@ -136,10 +150,105 @@
     }
   },
   {
+    "path": "/group/read",
+    "name": "group.read",
+    "title": "查看一条龙应用组",
+    "description": "查看指定实例已加载的一条龙应用顺序、启用状态、整组运行的账号范围和版本凭据，默认读取当前实例。未加载时不创建配置。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instanceIdx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "目录中的账号实例编号"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "path": "/group/update",
+    "name": "group.update",
+    "title": "调整一条龙应用组",
+    "description": "只修改已加载的一条龙应用组。指定 appId 和 enabled 切换单项，或用 order 提交完整的应用 ID 顺序。排序会让宿主保存临时项目。回读核对后返回新快照，不启动应用。",
+    "inputSchema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "instanceIdx": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "目录中的账号实例编号"
+            },
+            "catalogHash": {
+              "type": "string",
+              "description": "本次目录或 group.read 返回的 catalogHash"
+            },
+            "groupHash": {
+              "type": "string",
+              "description": "本次 group.read 返回的 groupHash"
+            },
+            "appId": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "instanceIdx",
+            "catalogHash",
+            "groupHash",
+            "appId",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "instanceIdx": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "目录中的账号实例编号"
+            },
+            "catalogHash": {
+              "type": "string",
+              "description": "本次目录或 group.read 返回的 catalogHash"
+            },
+            "groupHash": {
+              "type": "string",
+              "description": "本次 group.read 返回的 groupHash"
+            },
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 512,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "instanceIdx",
+            "catalogHash",
+            "groupHash",
+            "order"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  {
     "path": "/config/read",
     "name": "config.read",
     "title": "读取应用配置",
-    "description": "读取一个应用的当前配置内容与 configHash。通知账号与密钥类字段的值会被屏蔽；configHash 供 config.update 做乐观并发校验。",
+    "description": "读取指定实例和分组中已加载的应用配置，屏蔽敏感值。键值配置返回 configHash 与 catalogHash。组合配置仅展示可识别的 YAML 分区结构，不能直接修改。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -165,7 +274,7 @@
     "path": "/config/update",
     "name": "config.update",
     "title": "修改应用配置",
-    "description": "修改一个应用配置中已存在的简单字段。只接受安全标量值；通知账号、密钥、路径、脚本、流水线与启动命令类字段一律拒绝。写入后回读核验并返回新 configHash；catalogHash 或 configHash 过期时返回冲突。",
+    "description": "修改应用配置中已存在的简单字段和浅层集合。凭据、路径、脚本、流水线与启动命令类字段禁止修改。写入后回读核验，配置或目录已变化时返回冲突。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -384,7 +493,7 @@
         "keywords": {
           "type": "object",
           "maxProperties": 32,
-          "description": "真实具名参数；MaaEnd 后端方法使用其公开声明参数"
+          "description": "按已核对的签名填写具名参数"
         },
         "value": {
           "description": "已有字段的新简单值，保持现有类型；不能创建新字段或替换对象"
@@ -425,7 +534,7 @@
     "path": "/host/set",
     "name": "host.set",
     "title": "执行一次动态补足修改",
-    "description": "仅用于常规接口确有缺口且已完成预览的已有字段修改。使用一次性 planId，执行前复核原对象和原值；只改预览字段。Python 字段修改仅保证运行时状态，MaaEnd 使用官方版本化保存；回读失败或超时先核实，禁止自动重试。不能绕过专用配置与明确限制，不保存快捷任务。",
+    "description": "仅用于常规接口确有缺口且已完成预览的已有字段修改。使用一次性 planId，执行前复核原对象和原值；只改预览字段。字段修改仅保证运行时状态；回读失败或超时先核实，禁止自动重试。不能绕过专用配置与明确限制，不保存快捷任务。",
     "inputSchema": {
       "type": "object",
       "properties": {

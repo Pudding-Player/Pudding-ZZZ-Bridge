@@ -4,7 +4,15 @@
   "name": "绝区零一条龙反射桥",
   "version": "0.5.1",
   "versionUrl": "https://raw.githubusercontent.com/Pudding-Player/Pudding-ZZZ-Bridge/main/plugins/zzz/version.json",
-  "description": "通过注入用户自己启动的绝区零一条龙 GUI 进程的原生 C++ 反射桥（127.0.0.1:23101），查询应用目录、读写已缓存配置，并按用户明确指令提交或停止自动化应用。桥只反射真实 ZContext，不自动运行任务。",
+  "description": "连接已启动的绝区零一条龙，查看应用、实例和运行记录，管理已加载的设置与执行顺序。可按指令运行一条龙或独立应用、暂停、继续和停止。",
+  "officialSource": {
+    "repository": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
+    "version": "v2.6.2",
+    "revision": "919db6c22235841bb5e4ab60018b345285ab16db",
+    "publishedAt": "2026-12-05",
+    "bytes": 21611935,
+    "sha256": "0cb21e92c8a364be413af773a7bcbae349a6e0378aebdcb1db026ed144467a76"
+  },
   "skills": [
     "./skills"
   ],
@@ -47,7 +55,7 @@
         "timeoutMs": 20000,
         "unattended": "allowed",
         "maxResultChars": 24000,
-        "searchHint": "按应用 ID 或名称搜索绝区零一条龙应用目录，返回可运行应用与账号实例列表",
+        "searchHint": "查找已注册应用、独立入口和一条龙组合，查看当前实例与整组运行范围",
         "modelUsage": "none",
         "deferred": true,
         "alwaysLoad": false,
@@ -259,6 +267,45 @@
         "promptVisible": false,
         "maxResultChars": 20000,
         "timeoutMs": 30000
+      },
+      "group.read": {
+        "effect": "readOnly",
+        "effectIsDynamic": false,
+        "concurrencySafe": true,
+        "risk": "observe",
+        "concurrency": "readParallel",
+        "idempotency": "safeRetry",
+        "cancellation": "reliable",
+        "verification": "none",
+        "compensation": "none",
+        "timeoutMs": 20000,
+        "unattended": "allowed",
+        "maxResultChars": 24000,
+        "modelUsage": "none",
+        "deferred": true,
+        "alwaysLoad": false,
+        "exposure": "afterRead",
+        "promptVisible": false,
+        "searchHint": "查看一条龙应用组的执行顺序、启用状态和运行范围"
+      },
+      "group.update": {
+        "effect": "localWrite",
+        "effectIsDynamic": false,
+        "concurrencySafe": false,
+        "risk": "standard",
+        "concurrency": "serial",
+        "idempotency": "neverRetry",
+        "cancellation": "unconfirmed",
+        "verification": "state",
+        "compensation": "none",
+        "timeoutMs": 20000,
+        "unattended": "forbidden",
+        "maxResultChars": 12000,
+        "modelUsage": "none",
+        "deferred": true,
+        "alwaysLoad": false,
+        "exposure": "afterRead",
+        "promptVisible": false
       }
     },
     "toolAliases": {
@@ -274,7 +321,9 @@
       "host.inspect": "zzz.http.host.inspect",
       "host.prepare": "zzz.http.host.prepare",
       "host.invoke": "zzz.http.host.invoke",
-      "host.set": "zzz.http.host.set"
+      "host.set": "zzz.http.host.set",
+      "group.read": "zzz.http.group.read",
+      "group.update": "zzz.http.group.update"
     }
   }
 }

@@ -3,7 +3,7 @@
 // 运行形态：本模块随 zzz_bridge.dll 注入用户自己启动的一条龙 GUI 进程，
 // 只通过 GetProcAddress 解析已加载 CPython DLL 的 C API；不链接 Python SDK、
 // 不创建 Python 进程、不执行任何 Python 源码字符串（无 PyRun/eval/exec）。
-// 宿主读写全部通过 Py_AddPendingCall 派发到 CPython 主线程闭包内完成；
+// 宿主读写通过 Qt 事件队列派发到 GUI 主线程闭包内完成；
 // 闭包只对真实对象的固定白名单属性/方法做 PyObject_GetAttrString / PyObject_Call。
 // 排队超时跳过、执行中超时如实报 unknown，绝不自动重试。
 //
@@ -384,6 +384,19 @@ int ZzzPostViaQt(int (*func)(void*), void (*discard)(void*), void* arg, DWORD bu
 // HostReflector：白名单反射（只运行在主线程闭包内）
 // ----------------------------------------------------------------------
 
+// 仅在 GUI 线程且持有 GIL 时使用。借用引用在离开原容器前转为自有引用。
+struct PyRelease {
+    void operator()(PyObject* value) const { g_py.Py_DecRef(value); }
+};
+using PyRef = std::unique_ptr<PyObject, PyRelease>;
+
+PyRef DictValue(PyObject* dict, const std::string& key) {
+    if (!TypeIs(dict, g_py.pyDictType)) return {};
+    PyObject* item = g_py.PyDict_GetItemString(dict, key.c_str());
+    if (item) g_py.Py_IncRef(item);
+    return PyRef(item);
+}
+
 struct AppEntry {
     std::string appId, appName;
     bool defaultGroup = false, internalApp = false, needNotify = false;
@@ -399,6 +412,22 @@ struct CatalogData {
     std::vector<AppEntry> apps;  // 按 appId 排序
     std::vector<InstanceEntry> instances;
     std::string projectName;
+    std::string groupAppId;
+    std::string defaultGroupId;
+    std::string instanceRun;
+    JVar groupInstances{JVar::T::Arr};
+
+    bool HasInstance(long long idx) const {
+        return std::any_of(instances.begin(), instances.end(), [idx](const auto& i){ return i.idx == idx; });
+    }
+
+    void AppendScope(JVar& root) const {
+        root.obj.emplace_back("currentInstanceIdx", JVar{JVar::T::Int, false, currentInstanceIdx});
+        root.obj.emplace_back("defaultGroupId", JVar{JVar::T::Str, false, 0, 0, defaultGroupId});
+        root.obj.emplace_back("groupAppId", JVar{JVar::T::Str, false, 0, 0, groupAppId});
+        root.obj.emplace_back("instanceRun", JVar{JVar::T::Str, false, 0, 0, instanceRun});
+        root.obj.emplace_back("groupInstanceIndices", groupInstances);
+    }
     long long currentInstanceIdx = -1;
     uint64_t sessionNonce = 0;
 
@@ -422,7 +451,7 @@ struct CatalogData {
         root.obj.emplace_back("apps", std::move(appsVar));
         root.obj.emplace_back("instances", std::move(instancesVar));
         root.obj.emplace_back("project", JVar{JVar::T::Str, false, 0, 0, projectName});
-        root.obj.emplace_back("currentInstanceIdx", JVar{JVar::T::Int, false, currentInstanceIdx});
+        AppendScope(root);
         root.obj.emplace_back("bridgeSession", JVar{JVar::T::Str, false, 0, 0, std::to_string(sessionNonce)});
         return CanonicalHash(root);
     }
@@ -447,6 +476,8 @@ struct OpContext {
     std::string newConfigHash;
     std::vector<std::string> cachedGroups;
     std::string describeNote;
+    JVar appInfo{JVar::T::Obj};
+    JVar runRecord{JVar::T::Null};
 };
 
 struct HostReflector {
@@ -473,6 +504,36 @@ struct HostReflector {
         PyObject* value = g_py.PyObject_GetAttrString(object, name);
         if (!value) g_py.PyErr_Clear();
         return value;  // new ref or null
+    }
+
+    PyRef Get(PyObject* object, const char* key) {
+        return PyRef(object && object != g_py.pyNone ? Attr(object, key) : nullptr);
+    }
+
+    std::string Text(PyObject* object, const char* key) {
+        auto value = Get(object, key);
+        if (!value || value.get() == g_py.pyNone) return {};
+        return Utf8Of(value.get());
+    }
+
+    long long Index(PyObject* object, const char* key) {
+        auto value = Get(object, key);
+        if (!TypeIs(value.get(), g_py.pyLongType)) return -1;
+        auto idx = g_py.PyLong_AsLongLong(value.get());
+        if (g_py.PyErr_Occurred()) { g_py.PyErr_Clear(); return -1; }
+        return idx;
+    }
+
+    bool Flag(PyObject* object, const char* name) {
+        auto value = Get(object, name);
+        return TypeIs(value.get(), g_py.pyBoolType) && g_py.PyObject_IsTrue(value.get()) == 1;
+    }
+
+    std::string State(PyObject* run) {
+        if (Flag(run, "is_context_stop")) return "stop";
+        if (Flag(run, "is_context_pause")) return "pause";
+        if (Flag(run, "is_context_running")) return "running";
+        return "unknown";
     }
 
     // sys.modules['zzz_od.context.zzz_context'].ZContext + gc.get_objects() 找唯一实例。
@@ -522,7 +583,10 @@ struct HostReflector {
         g_py.Py_DecRef(objects);
         g_py.Py_DecRef(zctxClass);
         if (count == 0) return job.Fail(503, "ctx_not_found", "gc 中没有 ZContext 实例，等宿主完成启动后再试");
-        if (count > 1) return job.Fail(503, "ctx_ambiguous", "发现多个 ZContext 实例，拒绝猜测目标");
+        if (count > 1) {
+            g_py.Py_DecRef(found);
+            return job.Fail(503, "ctx_ambiguous", "发现多个 ZContext 实例，拒绝猜测目标");
+        }
         ctx = found;
         return true;
     }
@@ -558,18 +622,10 @@ struct HostReflector {
                 g_py.Py_DecRef(name);
             }
             if (entry.appName.empty()) entry.appName = entry.appId;
-            auto flag = [&](const char* attr) {
-                PyObject* value = Attr(factory, attr);
-                bool result = false;
-                if (value) {
-                    result = g_py.PyObject_IsTrue(value) == 1;
-                    g_py.Py_DecRef(value);
-                }
-                return result;
-            };
-            entry.defaultGroup = flag("default_group");
-            entry.internalApp = flag("internal_app");
-            entry.needNotify = flag("need_notify");
+            entry.defaultGroup = Flag(factory, "default_group");
+            auto internal = Get(factory, "internal_app");
+            entry.internalApp = !TypeIs(internal.get(), g_py.pyBoolType) || g_py.PyObject_IsTrue(internal.get()) == 1;
+            entry.needNotify = Flag(factory, "need_notify");
             out.apps.push_back(std::move(entry));
         }
         g_py.Py_DecRef(factories);
@@ -578,6 +634,11 @@ struct HostReflector {
 
         PyObject* oneDragon = Attr(ctx, "one_dragon_config");
         if (!oneDragon) return job.Fail(503, "host_incompatible", "宿主缺少 one_dragon_config");
+        auto constants = DictValue(g_py.PyImport_GetModuleDict(), "one_dragon.base.operation.application.application_const");
+        out.groupAppId = Text(constants.get(), "ONE_DRAGON_APP_ID");
+        out.defaultGroupId = Text(constants.get(), "DEFAULT_GROUP_ID");
+        out.instanceRun = Text(oneDragon, "instance_run");
+        auto participating = Get(oneDragon, "instance_list_in_od");
         PyObject* instances = Attr(oneDragon, "instance_list");
         g_py.Py_DecRef(oneDragon);
         if (!instances || !TypeIs(instances, g_py.pyListType)) {
@@ -589,10 +650,10 @@ struct HostReflector {
             PyObject* item = g_py.PyList_GetItem(instances, i);
             if (!item) continue;
             InstanceEntry entry;
-            PyObject* idx = Attr(item, "idx");
-            if (idx) {
-                entry.idx = g_py.PyLong_AsLongLong(idx);
-                g_py.Py_DecRef(idx);
+            entry.idx = Index(item, "idx");
+            if (entry.idx < 0 || out.HasInstance(entry.idx)) {
+                g_py.Py_DecRef(instances);
+                return job.Fail(409, "invalid_instance", "宿主的实例编号缺失或重复");
             }
             PyObject* name = Attr(item, "name");
             if (name) {
@@ -617,10 +678,28 @@ struct HostReflector {
             g_py.Py_DecRef(projectConfig);
         }
         if (out.projectName.empty()) out.projectName = "unknown";
-        PyObject* currentIdx = Attr(ctx, "current_instance_idx");
-        if (currentIdx) {
-            out.currentInstanceIdx = g_py.PyLong_AsLongLong(currentIdx);
-            g_py.Py_DecRef(currentIdx);
+        out.currentInstanceIdx = Index(ctx, "current_instance_idx");
+        // 与 OneDragonApp.handle_init 对齐，读取实际参与实例（含临时选择），按起始实例轮转。
+        auto configModule = DictValue(g_py.PyImport_GetModuleDict(), "one_dragon.base.config.one_dragon_config");
+        auto modes = Get(configModule.get(), "InstanceRun");
+        auto all = Get(modes.get(), "ALL");
+        auto allItem = Get(all.get(), "value");
+        auto allMode = Text(allItem.get(), "value");
+        auto& sequence = out.groupInstances.arr;
+        if (!out.instanceRun.empty() && !allMode.empty() && TypeIs(participating.get(), g_py.pyListType)) {
+            if (out.instanceRun == allMode) {
+                for (Py_ssize_t i = 0; i < g_py.PyList_Size(participating.get()); ++i) {
+                    auto idx = Index(g_py.PyList_GetItem(participating.get(), i), "idx");
+                    if (!out.HasInstance(idx)) return job.Fail(409, "unknown_instance", "一条龙实例列表已变化");
+                    sequence.push_back(JVar{JVar::T::Int, false, idx});
+                }
+            }
+            if (sequence.empty() && out.HasInstance(out.currentInstanceIdx)) {
+                sequence.push_back(JVar{JVar::T::Int, false, out.currentInstanceIdx});
+            }
+            auto first = std::find_if(sequence.begin(), sequence.end(),
+                [&](const auto& idx){ return idx.i == out.currentInstanceIdx; });
+            if (first != sequence.end()) std::rotate(sequence.begin(), first, sequence.end());
         }
         return true;
     }
@@ -742,55 +821,32 @@ struct HostReflector {
     }
 
     // 只读真实缓存 factory._config_cache[f"{instance_idx}_{group_id}"]；
-    // factoryOut（可选）给调用方继续读该工厂的组缓存键。
     PyObject* CachedConfig(HostJob& job, const std::string& appId, long long instanceIdx,
-                           const std::string& groupId, PyObject** factoryOut = nullptr) {
-        PyObject* run = RunContext(job);
+                           const std::string& groupId) {
+        PyRef run(RunContext(job));
         if (!run) return nullptr;
-        PyObject* factories = Attr(run, "_application_factory_map");
-        g_py.Py_DecRef(run);
-        if (!factories || !TypeIs(factories, g_py.pyDictType)) {
-            if (factories) g_py.Py_DecRef(factories);
-            return job.Fail(503, "host_not_ready", "宿主尚未完成应用注册") ? nullptr : nullptr;
-        }
-        PyObject* appIdObj = g_py.PyUnicode_FromString(appId.c_str());
-        PyObject* factory = appIdObj ? g_py.PyObject_GetItem(factories, appIdObj) : nullptr;
-        if (appIdObj) g_py.Py_DecRef(appIdObj);
-        g_py.Py_DecRef(factories);
+        auto factories = Get(run.get(), "_application_factory_map");
+        auto factory = DictValue(factories.get(), appId);
         if (!factory) {
-            g_py.PyErr_Clear();
             job.Fail(404, "app_not_found", "应用未注册：" + appId);
             return nullptr;
         }
-        if (factoryOut) {
-            g_py.Py_IncRef(factory);
-            *factoryOut = factory;
-        }
-        PyObject* cache = Attr(factory, "_config_cache");
-        if (!cache || !TypeIs(cache, g_py.pyDictType)) {
-            if (cache) g_py.Py_DecRef(cache);
-            g_py.Py_DecRef(factory);
-            job.Fail(503, "host_incompatible", "宿主工厂缺少 _config_cache");
+        auto cache = Get(factory.get(), "_config_cache");
+        if (!TypeIs(cache.get(), g_py.pyDictType)) {
+            job.Fail(503, "host_incompatible", "当前版本没有可读取的应用配置缓存");
             return nullptr;
         }
-        PyObject* keyObj = g_py.PyUnicode_FromFormat("%d_%s", static_cast<int>(instanceIdx), groupId.c_str());
-        PyObject* config = keyObj ? g_py.PyDict_GetItemWithError(cache, keyObj) : nullptr;  // borrowed
-        if (keyObj) g_py.Py_DecRef(keyObj);
-        g_py.Py_DecRef(cache);
+        auto config = DictValue(cache.get(), std::to_string(instanceIdx) + "_" + groupId);
         if (!config) {
-            g_py.PyErr_Clear();
-            g_py.Py_DecRef(factory);
-            job.Fail(422, "config_not_cached",
-                     "该实例与应用组没有已加载的配置缓存；本桥不自动创建，请在宿主界面打开一次该配置");
+            job.Fail(422, "config_not_cached", "所选实例和分组尚未加载这项应用的配置。");
             return nullptr;
         }
-        g_py.Py_IncRef(config);
-        if (!factoryOut) g_py.Py_DecRef(factory);
-        return config;  // new ref
+        return config.release();
     }
 
-    // 收集某工厂在所有实例下已缓存的组名（describe 用；只读真实缓存键）。
-    void CollectCachedGroups(PyObject* factory, std::vector<std::string>& groups) {
+    // 工厂缓存由实例和组共同定位，不能把另一账号的缓存列为当前账号可用。
+    void CollectCachedGroups(PyObject* factory, long long idx, std::vector<std::string>& groups) {
+        const auto prefix = std::to_string(idx) + "_";
         PyObject* cache = Attr(factory, "_config_cache");
         if (!cache || !TypeIs(cache, g_py.pyDictType)) {
             if (cache) g_py.Py_DecRef(cache);
@@ -801,9 +857,8 @@ struct HostReflector {
         PyObject* v = nullptr;
         while (g_py.PyDict_Next(cache, &pos, &k, &v)) {
             std::string key = Utf8Of(k);
-            size_t underscore = key.find('_');
-            if (underscore != std::string::npos && underscore + 1 < key.size()) {
-                std::string group = key.substr(underscore + 1);
+            if (key.starts_with(prefix) && key.size() > prefix.size()) {
+                std::string group = key.substr(prefix.size());
                 if (std::find(groups.begin(), groups.end(), group) == groups.end()) {
                     groups.push_back(group);
                 }
@@ -811,6 +866,70 @@ struct HostReflector {
         }
         g_py.Py_DecRef(cache);
         std::sort(groups.begin(), groups.end());
+    }
+
+    // 只返回宿主声明的结果字段。OperationResult.data 可含任意对象，不能直接展开。
+    JVar Snapshot(PyObject* obj, std::initializer_list<std::pair<const char*, const char*>> fields) {
+        if (!obj || obj == g_py.pyNone) return {};
+        JVar result{JVar::T::Obj};
+        for (const auto& [name, attr] : fields) {
+            auto value = Get(obj, attr);
+            JVar item;
+            if (TypeIs(value.get(), g_py.pyBoolType))
+                item = JVar{JVar::T::Bool, g_py.PyObject_IsTrue(value.get()) == 1};
+            else if (TypeIs(value.get(), g_py.pyLongType)) {
+                auto number = g_py.PyLong_AsLongLong(value.get());
+                if (g_py.PyErr_Occurred()) g_py.PyErr_Clear();
+                else item = JVar{JVar::T::Int, false, number};
+            } else if (TypeIs(value.get(), g_py.pyUnicodeType)) {
+                item = JVar{JVar::T::Str, false, 0, 0, Utf8Of(value.get())};
+            } else if (value && value.get() != g_py.pyNone) {
+                auto literal = Get(value.get(), "value");
+                if (TypeIs(literal.get(), g_py.pyUnicodeType))
+                    item = JVar{JVar::T::Str, false, 0, 0, Utf8Of(literal.get())};
+            }
+            result.obj.emplace_back(name, std::move(item));
+        }
+        return result;
+    }
+
+    // 组合配置没有唯一可写的根。仅描述宿主已加载的 YAML 分区及字段类型，
+    // 不调用业务 getter、不合并样例和用户配置，也不将分区当作可写字段。
+    JVar ConfigSections(PyObject* config) {
+        JVar sections{JVar::T::Arr};
+        auto attrs = Get(config, "__dict__");
+        if (!TypeIs(attrs.get(), g_py.pyDictType)) return sections;
+        Py_ssize_t pos = 0;
+        PyObject *name = nullptr, *child = nullptr;
+        while (g_py.PyDict_Next(attrs.get(), &pos, &name, &child)) {
+            if (!TypeIs(name, g_py.pyUnicodeType)) continue;
+            auto key = Utf8Of(name);
+            if (key.empty() || key[0] == '_' || IsSensitiveKey(key) || IsForbiddenWriteKey(key)) continue;
+            PyRef type(g_py.PyObject_Type(child));
+            if (!type || Text(type.get(), "__module__") != "one_dragon.base.config.yaml_config" ||
+                Text(type.get(), "__name__") != "YamlConfig") continue;
+            auto storage = Get(child, "__dict__");
+            auto values = DictValue(storage.get(), "data");
+            if (!TypeIs(values.get(), g_py.pyDictType)) continue;
+            JVar section{JVar::T::Obj};
+            section.obj.emplace_back("name", JVar{JVar::T::Str, false, 0, 0, key});
+            JVar fields{JVar::T::Arr};
+            Py_ssize_t p = 0;
+            PyObject *k = nullptr, *v = nullptr;
+            while (g_py.PyDict_Next(values.get(), &p, &k, &v)) {
+                if (!TypeIs(k, g_py.pyUnicodeType)) continue;
+                auto field = Utf8Of(k);
+                if (IsSensitiveKey(field) || IsForbiddenWriteKey(field)) continue;
+                JVar info{JVar::T::Obj};
+                info.obj.emplace_back("key", JVar{JVar::T::Str, false, 0, 0, field});
+                PyRef valueType(g_py.PyObject_Type(v));
+                info.obj.emplace_back("type", JVar{JVar::T::Str, false, 0, 0, Text(valueType.get(), "__name__")});
+                fields.arr.push_back(std::move(info));
+            }
+            section.obj.emplace_back("fields", std::move(fields));
+            sections.arr.push_back(std::move(section));
+        }
+        return sections;
     }
 
     void ReleaseContext() {
@@ -825,7 +944,7 @@ struct HostReflector {
 };
 
 // ----------------------------------------------------------------------
-// 桥状态、请求 JSON 解析与七个工具路由
+// 桥状态、请求 JSON 解析与工具路由
 // ----------------------------------------------------------------------
 
 // 桥运行状态：无 joinable 线程成员（工作线程全部 detach），停止只翻转
@@ -942,64 +1061,20 @@ JobHub::Result DispatchStatusProbe(std::shared_ptr<OpContext> data, bool withCat
             HostReflector& host = g_state.host;
             PyObject* run = host.RunContext(job);
             if (!run) return false;
-            auto flag = [&](const char* attr) {
-                PyObject* value = host.Attr(run, attr);
-                bool result = false;
-                if (value) {
-                    result = g_py.PyObject_IsTrue(value) == 1;
-                    g_py.Py_DecRef(value);
-                }
-                return result;
-            };
-            bool stop = flag("is_context_stop");
-            bool pause = flag("is_context_pause");
-            data->state = stop ? "stop" : (pause ? "pause" : "running");
-            auto text = [&](const char* attr, std::string& out) {
-                PyObject* value = host.Attr(run, attr);
-                if (value) {
-                    out = host.Utf8Of(value);
-                    g_py.Py_DecRef(value);
-                }
-            };
-            auto number = [&](const char* attr, long long& out) {
-                PyObject* value = host.Attr(run, attr);
-                if (value) {
-                    out = g_py.PyLong_AsLongLong(value);
-                    g_py.Py_DecRef(value);
-                }
-            };
-            text("current_app_id", data->currentApp);
-            text("current_group_id", data->currentGroup);
-            number("current_instance_idx", data->currentInstance);
-            PyObject* lastRun = host.Attr(run, "last_run_result");
-            if (lastRun) {
-                if (lastRun != g_py.pyNone) {
-                    data->hasLastRun = true;
-                    if (!host.VarFromPython(job, lastRun, 0, data->lastRunResult)) {
-                        g_py.Py_DecRef(lastRun);
-                        g_py.Py_DecRef(run);
-                        return false;
-                    }
-                }
-                g_py.Py_DecRef(lastRun);
-            }
-            PyObject* lastApp = host.Attr(run, "last_application_result");
-            if (lastApp) {
-                if (lastApp != g_py.pyNone) {
-                    if (!host.VarFromPython(job, lastApp, 0, data->lastAppResult)) {
-                        g_py.Py_DecRef(lastApp);
-                        g_py.Py_DecRef(run);
-                        return false;
-                    }
-                }
-                g_py.Py_DecRef(lastApp);
-            }
-            g_py.Py_DecRef(run);
-            PyObject* ready = host.Attr(g_state.host.ctx, "ready_for_application");
-            if (ready) {
-                data->ready = g_py.PyObject_IsTrue(ready) == 1;
-                g_py.Py_DecRef(ready);
-            }
+            PyRef owner(run);
+            data->state = host.State(run);
+            data->currentApp = host.Text(run, "current_app_id");
+            data->currentGroup = host.Text(run, "current_group_id");
+            data->currentInstance = host.Index(run, "current_instance_idx");
+            auto lastRun = host.Get(run, "last_run_result");
+            data->lastRunResult = host.Snapshot(lastRun.get(), {
+                {"finishReason", "finish_reason"}, {"appId", "app_id"},
+                {"instanceIdx", "instance_idx"}, {"groupId", "group_id"}});
+            data->hasLastRun = data->lastRunResult.t != JVar::T::Null;
+            auto lastApp = host.Get(run, "last_application_result");
+            data->lastAppResult = host.Snapshot(lastApp.get(), {{"success", "success"}, {"status", "status"}});
+            data->ready = host.Flag(host.ctx, "ready_for_application");
+            if (!withCatalog) data->catalog.currentInstanceIdx = host.Index(host.ctx, "current_instance_idx");
             if (withCatalog && !host.CollectCatalog(job, data->catalog)) return false;
             return true;
         },
@@ -1040,7 +1115,8 @@ void ToolStatus(const JVar& /*body*/, ToolResponse& response) {
         instances.arr.push_back(std::move(item));
     }
     host.obj.emplace_back("instances", std::move(instances));
-    host.obj.emplace_back("currentInstanceIdx", JVar{JVar::T::Int, false, data->catalog.currentInstanceIdx});
+    data->catalog.AppendScope(host);
+    host.obj.emplace_back("lastApplicationResult", data->lastAppResult);
     // 宿主代码版本需要执行 git 命令，桥不代取；以目录 hash 代替。
     host.obj.emplace_back("hostVersion", JVar{JVar::T::Null});
     JVar root{JVar::T::Obj};
@@ -1073,7 +1149,8 @@ void ToolCatalogSearch(const JVar& body, ToolResponse& response) {
     std::string needle;
     for (char c : query) needle.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
     for (const auto& app : data->catalog.apps) {
-        if (app.internalApp && !includeInternal) continue;
+        bool groupEntry = app.appId == data->catalog.groupAppId;
+        if (app.internalApp && !includeInternal && !groupEntry) continue;
         if (!needle.empty()) {
             std::string haystack = app.appId + "\n" + app.appName;
             for (char& c : haystack) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -1086,6 +1163,8 @@ void ToolCatalogSearch(const JVar& body, ToolResponse& response) {
         item.obj.emplace_back("defaultGroup", JVar{JVar::T::Bool, app.defaultGroup});
         item.obj.emplace_back("internalApp", JVar{JVar::T::Bool, app.internalApp});
         item.obj.emplace_back("needNotify", JVar{JVar::T::Bool, app.needNotify});
+        item.obj.emplace_back("runMethod", groupEntry ? JVar{JVar::T::Str, false, 0, 0, "runGroup"} :
+                              app.internalApp ? JVar{} : JVar{JVar::T::Str, false, 0, 0, "run"});
         apps.arr.push_back(std::move(item));
     }
     JVar instances{JVar::T::Arr};
@@ -1101,6 +1180,7 @@ void ToolCatalogSearch(const JVar& body, ToolResponse& response) {
     root.obj.emplace_back("total", JVar{JVar::T::Int, false, (long long)total});
     root.obj.emplace_back("catalogHash", JVar{JVar::T::Str, false, 0, 0, data->catalog.Hash()});
     root.obj.emplace_back("instances", std::move(instances));
+    data->catalog.AppendScope(root);
     response.json = SerializeJVar(root);
 }
 
@@ -1113,7 +1193,7 @@ void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
     }
     auto data = std::make_shared<OpContext>();
     JobHub::Result result = DispatchHost(
-        [data, appId](HostJob& job) {
+        [data, appId, body](HostJob& job) {
             HostReflector& host = g_state.host;
             if (!host.CollectCatalog(job, data->catalog)) return false;
             const AppEntry* entry = nullptr;
@@ -1121,55 +1201,55 @@ void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
                 if (app.appId == appId) entry = &app;
             }
             if (!entry) return job.Fail(404, "app_not_found", "应用未注册：" + appId);
-            PyObject* run = host.RunContext(job);
-            if (!run) return false;
-            PyObject* factories = host.Attr(run, "_application_factory_map");
-            g_py.Py_DecRef(run);
-            if (!factories) return job.Fail(503, "host_not_ready", "宿主尚未完成应用注册");
-            PyObject* appIdObj = g_py.PyUnicode_FromString(appId.c_str());
-            PyObject* factory = appIdObj ? g_py.PyObject_GetItem(factories, appIdObj) : nullptr;
-            if (appIdObj) g_py.Py_DecRef(appIdObj);
-            g_py.Py_DecRef(factories);
-            if (!factory) {
-                g_py.PyErr_Clear();
-                return job.Fail(404, "app_not_found", "应用未注册：" + appId);
+            auto idx = data->catalog.currentInstanceIdx;
+            if ((FindField(body, "instanceIdx") && !FieldInteger(body, "instanceIdx", idx)) ||
+                !data->catalog.HasInstance(idx)) return job.Fail(422, "unknown_instance", "请选择目录中的实例");
+            std::string group;
+            if (FindField(body, "groupId") && (!FieldString(body, "groupId", group) || !IsValidGroupId(group)))
+                return job.Fail(422, "bad_group_id", "请使用目录中的配置组标识");
+            auto run = host.Get(host.ctx, "run_context");
+            auto factories = host.Get(run.get(), "_application_factory_map");
+            auto factory = DictValue(factories.get(), appId);
+            if (!factory) return job.Fail(404, "app_not_found", "应用未注册：" + appId);
+            auto attrs = host.Get(host.ctx, "__dict__");
+            auto manager = DictValue(attrs.get(), "factory_manager");
+            auto infos = host.Get(manager.get(), "_plugin_infos");
+            auto info = DictValue(infos.get(), appId);
+            data->appInfo = host.Snapshot(info.get(), {{"source","source"}, {"version","version"},
+                {"factoryModule","factory_module"}, {"constModule","const_module"}});
+            std::string source, module;
+            if (FieldString(data->appInfo, "source", source) && source == "builtin" &&
+                FieldString(data->appInfo, "factoryModule", module) && module.starts_with("zzz_od.") &&
+                module.find("..") == std::string::npos &&
+                std::all_of(module.begin(), module.end(), [](unsigned char c){
+                    return std::isalnum(c) || c == '_' || c == '.';
+                })) {
+                std::replace(module.begin(), module.end(), '.', '/');
+                data->appInfo.obj.emplace_back("sourcePath", JVar{JVar::T::Str, false, 0, 0, "src/" + module + ".py"});
             }
-            host.CollectCachedGroups(factory, data->cachedGroups);
-            bool configDescribed = false;
-            long long instanceIdx = data->catalog.currentInstanceIdx;
-            if (!data->cachedGroups.empty() && instanceIdx >= 0) {
-                PyObject* cache = host.Attr(factory, "_config_cache");
-                if (cache && TypeIs(cache, g_py.pyDictType)) {
-                    // 取当前实例第一个已缓存组描述字段结构。
-                    PyObject* keyObj = g_py.PyUnicode_FromFormat("%d_%s", static_cast<int>(instanceIdx),
-                                                                data->cachedGroups.front().c_str());
-                    PyObject* config = keyObj ? g_py.PyDict_GetItemWithError(cache, keyObj) : nullptr;
-                    if (keyObj) g_py.Py_DecRef(keyObj);
-                    if (config) {
-                        PyObject* configData = host.Attr(config, "data");
-                        if (configData && TypeIs(configData, g_py.pyDictType)) {
-                            JVar fields;
-                            if (host.VarFromPython(job, configData, 0, fields)) {
-                                data->configData = std::move(fields);
-                                data->keyed = true;
-                                data->configFound = true;
-                                configDescribed = true;
-                            }
-                        } else if (configData) {
-                            data->keyed = false;
-                            configDescribed = true;
-                        }
-                        if (configData) g_py.Py_DecRef(configData);
-                    } else {
-                        g_py.PyErr_Clear();
-                    }
-                }
-                if (cache) g_py.Py_DecRef(cache);
+            auto records = host.Get(factory.get(), "_run_record_cache");
+            auto record = DictValue(records.get(), std::to_string(idx));
+            data->runRecord = host.Snapshot(record.get(), {{"status","run_status"}, {"date","dt"}, {"time","run_time"}});
+            host.CollectCachedGroups(factory.get(), idx, data->cachedGroups);
+            if (group.empty()) {
+                group = data->catalog.defaultGroupId;
+                const auto& cached = data->cachedGroups;
+                if (!cached.empty() && std::find(cached.begin(), cached.end(), group) == cached.end())
+                    group = cached.front();
             }
-            if (!configDescribed) {
-                data->describeNote = "当前实例没有该应用的已加载配置缓存；字段结构请在宿主打开一次配置后查询";
+            data->currentInstance = idx;
+            data->currentGroup = group;
+            auto cache = host.Get(factory.get(), "_config_cache");
+            auto config = DictValue(cache.get(), std::to_string(idx) + "_" + group);
+            if (!config) {
+                data->describeNote = "所选实例和分组尚未加载这项应用的配置。";
+                return true;
             }
-            g_py.Py_DecRef(factory);
+            auto values = host.Get(config.get(), "data");
+            data->keyed = TypeIs(values.get(), g_py.pyDictType);
+            if (!data->keyed) data->configData = host.ConfigSections(config.get());
+            if (data->keyed && !host.VarFromPython(job, values.get(), 0, data->configData)) return false;
+            data->configFound = true;
             return true;
         },
         kDispatchWaitMs);
@@ -1188,6 +1268,13 @@ void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
     root.obj.emplace_back("internalApp", JVar{JVar::T::Bool, entry->internalApp});
     root.obj.emplace_back("needNotify", JVar{JVar::T::Bool, entry->needNotify});
     root.obj.emplace_back("catalogHash", JVar{JVar::T::Str, false, 0, 0, data->catalog.Hash()});
+    root.obj.emplace_back("instanceIdx", JVar{JVar::T::Int, false, data->currentInstance});
+    root.obj.emplace_back("groupId", JVar{JVar::T::Str, false, 0, 0, data->currentGroup});
+    root.obj.emplace_back("application", std::move(data->appInfo));
+    root.obj.emplace_back("cachedRunRecord", std::move(data->runRecord));
+    root.obj.emplace_back("runMethod", entry->appId == data->catalog.groupAppId ?
+        JVar{JVar::T::Str, false, 0, 0, "runGroup"} : entry->internalApp ?
+        JVar{} : JVar{JVar::T::Str, false, 0, 0, "run"});
     JVar groups{JVar::T::Arr};
     for (const auto& group : data->cachedGroups) {
         groups.arr.emplace_back(JVar{JVar::T::Str, false, 0, 0, group});
@@ -1203,14 +1290,16 @@ void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
             item.obj.emplace_back("key", JVar{JVar::T::Str, false, 0, 0, kv.first});
             item.obj.emplace_back("valueType", JVar{JVar::T::Str, false, 0, 0, TypeNameOf(kv.second)});
             item.obj.emplace_back("sensitive", JVar{JVar::T::Bool, IsSensitiveKey(kv.first)});
-            item.obj.emplace_back("writable",
-                                  JVar{JVar::T::Bool, !IsSensitiveKey(kv.first) && !IsForbiddenWriteKey(kv.first)});
+            std::string reason;
+            bool writable = !entry->internalApp && !IsSensitiveKey(kv.first) &&
+                            !IsForbiddenWriteKey(kv.first) && IsSafeWriteValue(kv.second, 0, reason);
+            item.obj.emplace_back("writable", JVar{JVar::T::Bool, writable});
             fields.arr.push_back(std::move(item));
         }
         root.obj.emplace_back("configFields", std::move(fields));
     } else if (!data->keyed) {
-        root.obj.emplace_back("configUnavailable",
-                              JVar{JVar::T::Str, false, 0, 0, "该配置根不是键值结构，不能通过本桥管理"});
+        root.obj.emplace_back("configSections", std::move(data->configData));
+        root.obj.emplace_back("configWritable", JVar{JVar::T::Bool, false});
     } else {
         root.obj.emplace_back("configUnavailable", JVar{JVar::T::Str, false, 0, 0, data->describeNote});
     }
@@ -1250,19 +1339,6 @@ void ToolApiRead(const JVar& body, ToolResponse& response) {
         ApplyDispatchFailure(result, response);
         return;
     }
-    JobHub::Result instanceResult = DispatchHost(
-        [data](HostJob& job) {
-            PyObject* value = g_state.host.Attr(g_state.host.ctx, "current_instance_idx");
-            if (!value) return job.Fail(503, "host_not_ready", "宿主尚未设置当前实例");
-            data->currentInstance = g_py.PyLong_AsLongLong(value);
-            g_py.Py_DecRef(value);
-            return true;
-        },
-        kDispatchWaitMs);
-    if (instanceResult.outcome != DispatchOutcome::Executed || !instanceResult.ok) {
-        ApplyDispatchFailure(instanceResult, response);
-        return;
-    }
     JVar values{JVar::T::Obj};
     for (const auto& field : fields->arr) {
         if (field.s == "context.state") {
@@ -1270,7 +1346,8 @@ void ToolApiRead(const JVar& body, ToolResponse& response) {
         } else if (field.s == "context.ready") {
             values.obj.emplace_back(field.s, JVar{JVar::T::Bool, data->ready});
         } else if (field.s == "instance.currentIdx") {
-            values.obj.emplace_back(field.s, JVar{JVar::T::Int, false, data->currentInstance});
+            auto idx = data->catalog.currentInstanceIdx;
+            values.obj.emplace_back(field.s, idx < 0 ? JVar{} : JVar{JVar::T::Int, false, idx});
         } else if (field.s == "context.lastRunResult") {
             values.obj.emplace_back(field.s, data->lastRunResult);
         } else if (field.s == "context.lastApplicationResult") {
@@ -1311,12 +1388,21 @@ bool CheckCatalogHash(const JVar& body, CatalogData& catalog, ToolResponse& resp
         return false;
     }
     std::string actual = data->catalog.Hash();
-    if (!SecureTokenEqual(expected, actual)) {
+    if (actual.empty() || !SecureTokenEqual(expected, actual)) {
         response.status = 409;
         response.json = ErrorJson("catalog_hash_mismatch", "宿主应用目录已变化，请重新获取目录后再操作");
         return false;
     }
     catalog = std::move(data->catalog);
+    return true;
+}
+
+// 版本凭据在 GUI 队列实际执行时再核对，避免排队期间切账号后误操作。
+bool RecheckCatalog(HostJob& job, const std::string& expected) {
+    CatalogData actual;
+    if (!g_state.host.CollectCatalog(job, actual)) return false;
+    if (expected.empty() || !SecureTokenEqual(expected, actual.Hash()))
+        return job.Fail(409, "catalog_hash_mismatch", "应用或实例范围已变化，请重新读取目录");
     return true;
 }
 
@@ -1326,17 +1412,60 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
     std::string method;
     if (!FieldString(body, "method", method)) {
         response.status = 400;
-        response.json = ErrorJson("bad_method", "method 只支持 run 或 stop");
+        response.json = ErrorJson("bad_method", "请选择 run、runGroup、pause、resume 或 stop");
+        return;
+    }
+    if (method != "run" && body.obj.size() != 2) {
+        response.status = 400;
+        response.json = ErrorJson("bad_arguments", "该操作只接受 method 和 catalogHash");
+        return;
+    }
+    if (method == "pause" || method == "resume") {
+        auto state = std::make_shared<std::string>();
+        const std::string wanted = method == "pause" ? "pause" : "running";
+        auto control = DispatchHost([state, wanted, hash = catalog.Hash()](HostJob& job) {
+            if (!RecheckCatalog(job, hash)) return false;
+            auto& host = g_state.host;
+            auto run = host.Get(host.ctx, "run_context");
+            const auto before = host.State(run.get());
+            if (before != "running" && before != "pause")
+                return job.Fail(409, "no_active_run", "没有可暂停或继续的运行任务");
+            // 宿主只提供切换方法。已在目标状态时不调用，避免把重复请求执行成反向操作。
+            if (before != wanted) {
+                auto toggle = host.Get(run.get(), "switch_context_pause_and_run");
+                if (!toggle) return job.Fail(503, "host_incompatible", "当前版本没有暂停或继续入口");
+                PyRef result(g_py.PyObject_CallObject(toggle.get(), nullptr));
+                if (!result) {
+                    g_py.PyErr_Clear();
+                    return job.Fail(500, "outcome_unknown", "状态切换结果未知，请先核对当前任务");
+                }
+            }
+            *state = host.State(run.get());
+            return true;
+        }, kDispatchWaitMs);
+        if (control.outcome != DispatchOutcome::Executed || !control.ok) {
+            ApplyDispatchFailure(control, response);
+            return;
+        }
+        JVar root{JVar::T::Obj};
+        root.obj.emplace_back("contextState", JVar{JVar::T::Str, false, 0, 0, *state});
+        root.obj.emplace_back("verified", JVar{JVar::T::Bool, *state == wanted});
+        if (*state != wanted) response.status = 409;
+        response.json = SerializeJVar(root);
         return;
     }
     if (method == "stop") {
         // stop_running 返回的是逻辑停止（状态机收口），不代表工作线程已结束；
         // 确认窗口内未观察到停止则如实返回 unknown。
-        auto stopData = std::make_shared<OpContext>();
         JobHub::Result stopResult = DispatchHost(
-            [stopData](HostJob& job) {
+            [hash = catalog.Hash()](HostJob& job) {
+                if (!RecheckCatalog(job, hash)) return false;
                 PyObject* run = g_state.host.RunContext(job);
                 if (!run) return false;
+                if (g_state.host.State(run) == "stop") {
+                    g_py.Py_DecRef(run);
+                    return true;
+                }
                 PyObject* stop = g_state.host.Attr(run, "stop_running");
                 g_py.Py_DecRef(run);
                 if (!stop) return job.Fail(503, "host_incompatible", "宿主缺少 stop_running");
@@ -1391,14 +1520,24 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
         response.json = SerializeJVar(root);
         return;
     }
-    if (method != "run") {
+    const bool groupRun = method == "runGroup";
+    if (!groupRun && method != "run") {
         response.status = 400;
-        response.json = ErrorJson("bad_method", "method 只支持 run 或 stop");
+        response.json = ErrorJson("bad_method", "请选择 run、runGroup、pause、resume 或 stop");
         return;
     }
     std::string appId, groupId;
     long long instanceIdx = -1;
-    if (!FieldString(body, "appId", appId) || !FieldInteger(body, "instanceIdx", instanceIdx)) {
+    if (groupRun) {
+        // 组合由宿主的公开常量指定，调用方不能提供内部应用标识或替换实例范围。
+        appId = catalog.groupAppId;
+        instanceIdx = catalog.currentInstanceIdx;
+        if (catalog.groupInstances.arr.empty() || !IsValidGroupId(catalog.defaultGroupId)) {
+            response.status = 409;
+            response.json = ErrorJson("missing_scope", "无法确认一条龙已配置的实例范围");
+            return;
+        }
+    } else if (!FieldString(body, "appId", appId) || !FieldInteger(body, "instanceIdx", instanceIdx)) {
         response.status = 400;
         response.json = ErrorJson("run_target_required", "run 必须携带 appId 与整型 instanceIdx");
         return;
@@ -1416,7 +1555,12 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
         }
         groupId = group->s;
     } else {
-        groupId = "one_dragon";
+        groupId = catalog.defaultGroupId;
+    }
+    if (!IsValidGroupId(groupId) || instanceIdx != catalog.currentInstanceIdx) {
+        response.status = 409;
+        response.json = ErrorJson("invalid_run_target", "独立应用沿用当前实例，请核对实例和配置组");
+        return;
     }
     const AppEntry* entry = nullptr;
     for (const auto& app : catalog.apps) {
@@ -1427,16 +1571,12 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
         response.json = ErrorJson("app_not_found", "应用未注册：" + appId);
         return;
     }
-    if (entry->internalApp) {
+    if (!groupRun && (entry->internalApp || appId == catalog.groupAppId)) {
         response.status = 422;
-        response.json = ErrorJson("internal_app_forbidden", "应用 " + appId + " 只能由宿主固定入口调用");
+        response.json = ErrorJson("internal_app_forbidden", "此应用不能单独运行");
         return;
     }
-    bool instanceKnown = false;
-    for (const auto& instance : catalog.instances) {
-        if (instance.idx == instanceIdx) instanceKnown = true;
-    }
-    if (!instanceKnown) {
+    if (!catalog.HasInstance(instanceIdx)) {
         response.status = 422;
         response.json = ErrorJson("unknown_instance", "实例不存在，请以目录实例列表为准");
         return;
@@ -1445,8 +1585,12 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
     // 真实方法返回 bool 只表示是否提交线程池，不代表执行完成。
     auto runData = std::make_shared<OpContext>();
     JobHub::Result runResult = DispatchHost(
-        [runData, appId, instanceIdx, groupId](HostJob& job) {
+        [runData, appId, instanceIdx, groupId, hash = catalog.Hash(),
+         defaultGroup = catalog.defaultGroupId](HostJob& job) {
+            if (!RecheckCatalog(job, hash)) return false;
             HostReflector& host = g_state.host;
+            if (!host.Flag(host.ctx, "ready_for_application"))
+                return job.Fail(409, "host_not_ready", "一条龙还在初始化，本次未提交应用");
             PyObject* run = host.RunContext(job);
             if (!run) return false;
             bool stopping = false;
@@ -1455,39 +1599,41 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
                 stopping = g_py.PyObject_IsTrue(stopFlag) == 1;
                 g_py.Py_DecRef(stopFlag);
             }
-            if (!stopping) {
+            auto current = host.Get(run, "current_application");
+            if (!stopping || !current || current.get() != g_py.pyNone) {
                 g_py.Py_DecRef(run);
-                return job.Fail(409, "already_running", "宿主当前有任务在运行，请先停止");
+                return job.Fail(409, "already_running", "已有任务在运行或收尾，本次未提交应用");
             }
-            PyObject* submit = host.Attr(run, "run_application_async");
+            if (groupId != defaultGroup) {
+                auto factories = host.Get(run, "_application_factory_map");
+                auto factory = DictValue(factories.get(), appId);
+                auto cache = host.Get(factory.get(), "_config_cache");
+                if (!DictValue(cache.get(), std::to_string(instanceIdx) + "_" + groupId)) {
+                    g_py.Py_DecRef(run);
+                    return job.Fail(422, "unknown_group", "请选择当前实例已加载的配置组");
+                }
+            }
+            auto submit = host.Get(run, "run_application_async");
             g_py.Py_DecRef(run);
-            if (!submit) return job.Fail(503, "host_incompatible", "宿主缺少 run_application_async");
-            PyObject* args = g_py.PyTuple_New(0);
-            PyObject* kwargs = g_py.PyDict_New();
-            if (!args || !kwargs) {
-                if (args) g_py.Py_DecRef(args);
-                if (kwargs) g_py.Py_DecRef(kwargs);
-                g_py.Py_DecRef(submit);
+            if (!submit) return job.Fail(503, "host_incompatible", "宿主缺少应用提交入口");
+            PyRef args(g_py.PyTuple_New(0));
+            PyRef kwargs(g_py.PyDict_New());
+            auto setItem = [&](const char* name, PyObject* value) {
+                PyRef owned(value);
+                return value && g_py.PyDict_SetItemString(kwargs.get(), name, value) == 0;
+            };
+            if (!args || !kwargs || !setItem("app_id", g_py.PyUnicode_FromString(appId.c_str())) ||
+                !setItem("instance_idx", g_py.PyLong_FromLongLong(instanceIdx)) ||
+                !setItem("group_id", g_py.PyUnicode_FromString(groupId.c_str()))) {
                 g_py.PyErr_Clear();
                 return job.Fail(500, "invoke_failed", "构造调用参数失败");
             }
-            auto setItem = [&](const char* name, PyObject* value) {
-                g_py.PyDict_SetItemString(kwargs, name, value);
-                g_py.Py_DecRef(value);
-            };
-            setItem("app_id", g_py.PyUnicode_FromString(appId.c_str()));
-            setItem("instance_idx", g_py.PyLong_FromLongLong(instanceIdx));
-            setItem("group_id", g_py.PyUnicode_FromString(groupId.c_str()));
-            PyObject* submitted = g_py.PyObject_Call(submit, args, kwargs);
-            g_py.Py_DecRef(args);
-            g_py.Py_DecRef(kwargs);
-            g_py.Py_DecRef(submit);
-            if (!submitted) {
+            PyRef submitted(g_py.PyObject_Call(submit.get(), args.get(), kwargs.get()));
+            if (!TypeIs(submitted.get(), g_py.pyBoolType)) {
                 g_py.PyErr_Clear();
-                return job.Fail(500, "invoke_failed", "run_application_async 调用失败");
+                return job.Fail(500, "outcome_unknown", "宿主未确认是否已提交，请先核对当前任务");
             }
-            runData->submitted = g_py.PyObject_IsTrue(submitted) == 1;
-            g_py.Py_DecRef(submitted);
+            runData->submitted = g_py.PyObject_IsTrue(submitted.get()) == 1;
             return true;
         },
         kDispatchWaitMs);
@@ -1514,6 +1660,7 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
     JobHub::Result state = DispatchStatusProbe(probe, false);
     JVar root{JVar::T::Obj};
     root.obj.emplace_back("accepted", JVar{JVar::T::Bool, true});
+    if (groupRun) root.obj.emplace_back("groupInstanceIndices", catalog.groupInstances);
     JVar verification{JVar::T::Obj};
     verification.obj.emplace_back("status", JVar{JVar::T::Str, false, 0, 0, "succeeded"});
     verification.obj.emplace_back("scope", JVar{JVar::T::Str, false, 0, 0, "submission"});
@@ -1530,6 +1677,147 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
         JVar{JVar::T::Str, false, 0, 0,
              "已提交运行请求（submitted），不代表执行完成；用 api.read 跟进 context.state 与 context.lastRunResult"});
     response.json = SerializeJVar(root);
+}
+
+// app_group_manager.get_group_config 会迁移旧配置。读操作仅观察 GUI 已加载的分组。
+bool GroupItems(HostJob& job, PyObject* group, const CatalogData& catalog, JVar& items) {
+    auto& host = g_state.host;
+    auto apps = host.Get(group, "app_list");
+    if (!TypeIs(apps.get(), g_py.pyListType))
+        return job.Fail(503, "host_incompatible", "宿主的应用组列表不可读");
+    items = JVar{JVar::T::Arr};
+    for (Py_ssize_t i = 0; i < g_py.PyList_Size(apps.get()); ++i) {
+        auto app = g_py.PyList_GetItem(apps.get(), i);
+        auto id = host.Text(app, "app_id");
+        auto registered = std::find_if(catalog.apps.begin(), catalog.apps.end(),
+            [&](const auto& a){ return a.appId == id && !a.internalApp && a.defaultGroup; });
+        auto enabled = host.Get(app, "enabled");
+        if (registered == catalog.apps.end() || !TypeIs(enabled.get(), g_py.pyBoolType) || !IsValidAppId(id))
+            return job.Fail(409, "invalid_group", "应用组与当前目录不一致，请刷新宿主应用列表");
+        JVar item{JVar::T::Obj};
+        item.obj.emplace_back("appId", JVar{JVar::T::Str, false, 0, 0, id});
+        item.obj.emplace_back("appName", JVar{JVar::T::Str, false, 0, 0, registered->appName});
+        item.obj.emplace_back("enabled", JVar{JVar::T::Bool, g_py.PyObject_IsTrue(enabled.get()) == 1});
+        item.obj.emplace_back("persisted", JVar{JVar::T::Bool, host.Flag(app, "is_persisted")});
+        items.arr.push_back(std::move(item));
+    }
+    return true;
+}
+
+bool ChangeGroup(HostJob& job, PyObject* group, const JVar& body, const CatalogData& catalog, JVar& items) {
+    auto& host = g_state.host;
+    auto run = host.Get(host.ctx, "run_context");
+    auto current = host.Get(run.get(), "current_application");
+    if (host.State(run.get()) != "stop" || !current || current.get() != g_py.pyNone)
+        return job.Fail(409, "already_running", "有应用在运行或收尾，本次未调整应用组");
+    auto order = FindField(body, "order");
+    auto enabled = FindField(body, "enabled");
+    std::string appId;
+    auto expected = items;
+    if (order) {
+        if (body.obj.size() != 4 || order->t != JVar::T::Arr || order->arr.empty() ||
+            order->arr.size() > 512 || order->arr.size() != items.arr.size())
+            return job.Fail(422, "invalid_order", "请提交完整的应用顺序");
+        auto remaining = items.arr;
+        expected.arr.clear();
+        for (const auto& id : order->arr) {
+            auto found = std::find_if(remaining.begin(), remaining.end(), [&](const auto& item){
+                return id.t == JVar::T::Str && FindField(item, "appId")->s == id.s;
+            });
+            if (found == remaining.end())
+                return job.Fail(422, "invalid_order", "顺序中包含重复或不存在的应用");
+            expected.arr.push_back(*found);
+            remaining.erase(found);
+        }
+        for (auto& item : expected.arr)
+            for (auto& [key, value] : item.obj)
+                if (key == "persisted") value.b = true;
+    } else {
+        if (body.obj.size() != 5 || !FieldString(body, "appId", appId) ||
+            !enabled || enabled->t != JVar::T::Bool)
+            return job.Fail(422, "invalid_selection", "请指定应用及其启用状态");
+        auto item = std::find_if(expected.arr.begin(), expected.arr.end(), [&](const auto& value){
+            return FindField(value, "appId")->s == appId;
+        });
+        if (item == expected.arr.end())
+            return job.Fail(422, "not_in_group", "应用不在当前应用组中");
+        for (auto& [key, value] : item->obj) {
+            if (key == "enabled") value.b = enabled->b;
+            if (key == "persisted" && enabled->b) value.b = true;
+        }
+    }
+
+    auto setter = host.Get(group, order ? "set_app_order" : "set_app_enable");
+    PyRef args(g_py.PyTuple_New(order ? 1 : 2));
+    PyObject* target = order ? host.VarToPython(*order) : g_py.PyUnicode_FromString(appId.c_str());
+    PyRef first(target);
+    PyRef second(order ? nullptr : host.VarToPython(*enabled));
+    if (!setter || !args || !first || (!order && !second)) {
+        g_py.PyErr_Clear();
+        return job.Fail(503, "host_incompatible", "当前宿主不能调整此应用组");
+    }
+    g_py.PyTuple_SetItem(args.get(), 0, first.release());
+    if (!order) g_py.PyTuple_SetItem(args.get(), 1, second.release());
+    PyRef changed(g_py.PyObject_CallObject(setter.get(), args.get()));
+    if (!changed) {
+        g_py.PyErr_Clear();
+        return job.Fail(500, "outcome_unknown", "宿主未确认应用组修改，请先重新读取");
+    }
+    if (!GroupItems(job, group, catalog, items)) return false;
+    if (SerializeJVar(items) != SerializeJVar(expected))
+        return job.Fail(409, "verification_failed", "应用组回读与请求不一致，请重新核对");
+    return true;
+}
+
+void ToolGroup(const JVar& body, bool update, ToolResponse& response) {
+    auto root = std::make_shared<JVar>(JVar{JVar::T::Obj});
+    auto result = DispatchHost([root, body, update](HostJob& job) {
+        auto& host = g_state.host;
+        CatalogData catalog;
+        if (!host.CollectCatalog(job, catalog)) return false;
+        auto idx = catalog.currentInstanceIdx;
+        if (((update || FindField(body, "instanceIdx")) && !FieldInteger(body, "instanceIdx", idx)) ||
+            !catalog.HasInstance(idx)) return job.Fail(422, "unknown_instance", "请选择目录中的实例");
+        if (!IsValidGroupId(catalog.defaultGroupId))
+            return job.Fail(503, "group_unavailable", "宿主尚未声明默认应用组");
+        auto manager = host.Get(host.ctx, "app_group_manager");
+        auto cache = host.Get(manager.get(), "_config_cache");
+        auto group = DictValue(cache.get(), std::to_string(idx) + "_" + catalog.defaultGroupId);
+        auto catalogHash = catalog.Hash();
+        catalog.AppendScope(*root);
+        root->obj.emplace_back("catalogHash", JVar{JVar::T::Str, false, 0, 0, catalogHash});
+        root->obj.emplace_back("instanceIdx", JVar{JVar::T::Int, false, idx});
+        root->obj.emplace_back("loaded", JVar{JVar::T::Bool, bool(group)});
+        if (!group) {
+            if (update) return job.Fail(409, "group_not_loaded", "所选实例尚未加载一条龙应用组");
+            return true;
+        }
+        JVar items;
+        if (!GroupItems(job, group.get(), catalog, items)) return false;
+        auto revision = [&] {
+            JVar snapshot = *root;
+            snapshot.obj.emplace_back("items", items);
+            return CanonicalHash(snapshot);
+        };
+        if (update) {
+            std::string expected, expectedGroup;
+            if (!FieldString(body, "catalogHash", expected) || expected.empty() ||
+                !FieldString(body, "groupHash", expectedGroup) || expectedGroup.empty() ||
+                !SecureTokenEqual(expected, catalogHash) || !SecureTokenEqual(expectedGroup, revision()))
+                return job.Fail(409, "group_hash_mismatch", "应用组或账号范围已变化，请重新读取");
+            if (!ChangeGroup(job, group.get(), body, catalog, items)) return false;
+        }
+        auto hash = revision();
+        root->obj.emplace_back("groupHash", JVar{JVar::T::Str, false, 0, 0, hash});
+        root->obj.emplace_back("items", std::move(items));
+        if (update) root->obj.emplace_back("verified", JVar{JVar::T::Bool, true});
+        return true;
+    }, kDispatchWaitMs);
+    if (result.outcome != DispatchOutcome::Executed || !result.ok) {
+        ApplyDispatchFailure(result, response);
+        return;
+    }
+    response.json = SerializeJVar(*root);
 }
 
 // config.read / config.update 共同的目标解析。
@@ -1566,21 +1854,17 @@ void ToolConfigRead(const JVar& body, ToolResponse& response) {
     JobHub::Result result = DispatchHost(
         [data, appId, instanceIdx, groupId](HostJob& job) {
             HostReflector& host = g_state.host;
-            PyObject* config = host.CachedConfig(job, appId, instanceIdx, groupId);
+            if (!host.CollectCatalog(job, data->catalog)) return false;
+            if (!data->catalog.HasInstance(instanceIdx)) return job.Fail(422, "unknown_instance", "实例不存在");
+            PyRef config(host.CachedConfig(job, appId, instanceIdx, groupId));
             if (!config) return false;
-            PyObject* configData = host.Attr(config, "data");
-            g_py.Py_DecRef(config);
-            if (!configData) {
-                return job.Fail(503, "host_incompatible", "宿主配置缺少 data 属性");
+            auto values = host.Get(config.get(), "data");
+            data->keyed = TypeIs(values.get(), g_py.pyDictType);
+            if (!data->keyed) {
+                data->configData = host.ConfigSections(config.get());
+                return true;
             }
-            if (!TypeIs(configData, g_py.pyDictType)) {
-                g_py.Py_DecRef(configData);
-                return job.Fail(422, "config_not_keyed", "该配置根不是键值结构，不能通过本桥管理");
-            }
-            bool ok = host.VarFromPython(job, configData, 0, data->configData);
-            g_py.Py_DecRef(configData);
-            data->configFound = true;
-            return ok;
+            return host.VarFromPython(job, values.get(), 0, data->configData);
         },
         kDispatchWaitMs);
     if (result.outcome != DispatchOutcome::Executed || !result.ok) {
@@ -1600,6 +1884,15 @@ void ToolConfigRead(const JVar& body, ToolResponse& response) {
     root.obj.emplace_back("appId", JVar{JVar::T::Str, false, 0, 0, appId});
     root.obj.emplace_back("instanceIdx", JVar{JVar::T::Int, false, instanceIdx});
     root.obj.emplace_back("groupId", JVar{JVar::T::Str, false, 0, 0, groupId});
+    root.obj.emplace_back("catalogHash", JVar{JVar::T::Str, false, 0, 0, data->catalog.Hash()});
+    if (!data->keyed) {
+        root.obj.emplace_back("configSections", std::move(data->configData));
+        root.obj.emplace_back("configWritable", JVar{JVar::T::Bool, false});
+        root.obj.emplace_back("note", JVar{JVar::T::Str, false, 0, 0,
+            "此配置没有统一的键值表。仅展示可识别的分区结构，不支持直接修改。"});
+        response.json = SerializeJVar(root);
+        return;
+    }
     root.obj.emplace_back("configHash", JVar{JVar::T::Str, false, 0, 0, configHash});
     root.obj.emplace_back("data", std::move(masked));
     root.obj.emplace_back("maskedKeys", std::move(maskedKeys));
@@ -1656,7 +1949,7 @@ void ToolConfigUpdate(const JVar& body, ToolResponse& response) {
             response.json = ErrorJson("bad_update_item", "每个更新项必须同时有 key 与 value");
             return;
         }
-        if (item.key.empty() || item.key.size() > 64) {
+        if (item.key.empty() || item.key.size() > 64 || item.key.find(char(0)) != std::string::npos) {
             response.status = 422;
             response.json = ErrorJson("bad_config_key", "配置键必须是 1-64 字符");
             return;
@@ -1679,6 +1972,11 @@ void ToolConfigUpdate(const JVar& body, ToolResponse& response) {
             response.json = ErrorJson("unsafe_config_value", "字段 " + item.key + " 的值被拒绝：" + why);
             return;
         }
+        if (std::any_of(items.begin(), items.end(), [&](const auto& prev){ return prev.key == item.key; })) {
+            response.status = 422;
+            response.json = ErrorJson("duplicate_key", "同一字段只能修改一次");
+            return;
+        }
         items.push_back(std::move(item));
     }
     const AppEntry* entry = nullptr;
@@ -1695,144 +1993,75 @@ void ToolConfigUpdate(const JVar& body, ToolResponse& response) {
         response.json = ErrorJson("internal_app_forbidden", "应用 " + appId + " 只能由宿主固定入口调用");
         return;
     }
-    bool instanceKnown = false;
-    for (const auto& instance : catalog.instances) {
-        if (instance.idx == instanceIdx) instanceKnown = true;
-    }
-    if (!instanceKnown) {
+    if (!catalog.HasInstance(instanceIdx)) {
         response.status = 422;
         response.json = ErrorJson("unknown_instance", "实例不存在，请以目录实例列表为准");
         return;
     }
     // configHash 校验、写入、回读核验在同一个主线程闭包内完成；
-    // 任一环节失败恢复快照，绝不留下半写状态。items 按值捕获：
+    // 写入或回读失败时尝试恢复原快照，并根据实际结果报告。items 按值捕获：
     // 排队/执行超时后闭包延迟执行也只碰自己的存储，不触碰调用方栈。
     auto data = std::make_shared<OpContext>();
     JobHub::Result result = DispatchHost(
-        [data, appId, instanceIdx, groupId, expectedConfigHash, items](HostJob& job) {
+        [data, appId, instanceIdx, groupId, expectedConfigHash, items, hash = catalog.Hash()](HostJob& job) {
+            if (!RecheckCatalog(job, hash)) return false;
             HostReflector& host = g_state.host;
-            PyObject* config = host.CachedConfig(job, appId, instanceIdx, groupId);
+            PyRef config(host.CachedConfig(job, appId, instanceIdx, groupId));
             if (!config) return false;
-            PyObject* configData = host.Attr(config, "data");
-            if (!configData || !TypeIs(configData, g_py.pyDictType)) {
-                if (configData) g_py.Py_DecRef(configData);
-                g_py.Py_DecRef(config);
+            auto configData = host.Get(config.get(), "data");
+            if (!TypeIs(configData.get(), g_py.pyDictType))
                 return job.Fail(422, "config_not_keyed", "该配置根不是键值结构，不能通过本桥管理");
-            }
             JVar current;
-            if (!host.VarFromPython(job, configData, 0, current)) {
-                g_py.Py_DecRef(configData);
-                g_py.Py_DecRef(config);
-                return false;
-            }
-            if (!SecureTokenEqual(expectedConfigHash, CanonicalHash(current))) {
-                g_py.Py_DecRef(configData);
-                g_py.Py_DecRef(config);
-                return job.Fail(409, "config_hash_mismatch",
-                                "配置在读取之后已被宿主修改，请重新 config.read 后再更新");
-            }
+            if (!host.VarFromPython(job, configData.get(), 0, current)) return false;
+            if (expectedConfigHash.empty() || !SecureTokenEqual(expectedConfigHash, CanonicalHash(current)))
+                return job.Fail(409, "config_hash_mismatch", "配置已变化，请重新读取后再更新");
             for (const auto& item : items) {
-                PyObject* keyObj = g_py.PyUnicode_FromString(item.key.c_str());
-                PyObject* present = keyObj ? g_py.PyDict_GetItemWithError(configData, keyObj) : nullptr;
-                bool exists = present != nullptr;
-                if (!exists) g_py.PyErr_Clear();
-                if (keyObj) g_py.Py_DecRef(keyObj);
-                if (!exists) {
-                    g_py.Py_DecRef(configData);
-                    g_py.Py_DecRef(config);
-                    return job.Fail(422, "unknown_config_key",
-                                    "字段 " + item.key + " 不在当前配置中，本桥只允许修改已存在的字段");
-                }
+                auto original = FindField(current, item.key);
+                if (!original)
+                    return job.Fail(422, "unknown_config_key", "当前配置中没有字段 " + item.key);
+                std::string reason;
+                if (!IsSafeWriteValue(*original, 0, reason))
+                    return job.Fail(422, "unsafe_original", "不能覆盖含受限内容或复杂结构的字段：" + item.key);
             }
-            PyObject* backup = g_py.PyDict_Copy(configData);
-            PyObject* updateMethod = host.Attr(config, "update");
-            if (!backup || !updateMethod) {
-                if (backup) g_py.Py_DecRef(backup);
-                g_py.Py_DecRef(configData);
-                g_py.Py_DecRef(config);
+            PyRef backup(g_py.PyDict_Copy(configData.get()));
+            auto update = host.Get(config.get(), "update");
+            auto save = host.Get(config.get(), "save");
+            if (!backup || !update || !save) {
                 g_py.PyErr_Clear();
-                return job.Fail(503, "host_incompatible", "宿主配置对象缺少 update 能力");
+                return job.Fail(503, "host_incompatible", "宿主缺少配置更新或保存能力");
             }
-            auto rollback = [&]() {
-                g_py.PyObject_SetAttrString(config, "data", backup);  // setattr 持有新引用
-                PyObject* saveMethod = host.Attr(config, "save");
-                if (saveMethod) {
-                    PyObject* saved = g_py.PyObject_CallObject(saveMethod, nullptr);
-                    if (saved) g_py.Py_DecRef(saved);
-                    g_py.PyErr_Clear();
-                    g_py.Py_DecRef(saveMethod);
+            auto rollback = [&](const std::string& message) {
+                g_py.PyErr_Clear();
+                if (g_py.PyObject_SetAttrString(config.get(), "data", backup.get()) == 0) {
+                    PyRef saved(g_py.PyObject_CallObject(save.get(), nullptr));
+                    if (saved)
+                        return job.Fail(500, "config_write_failed", message + "，已将原配置交回宿主保存");
                 }
+                g_py.PyErr_Clear();
+                return job.Fail(500, "outcome_unknown", message + "，恢复结果未知，请先核对配置");
             };
             for (const auto& item : items) {
-                PyObject* keyObj = g_py.PyUnicode_FromString(item.key.c_str());
-                PyObject* valueObj = host.VarToPython(item.value);
-                PyObject* args = g_py.PyTuple_New(2);
-                if (!keyObj || !valueObj || !args) {
-                    if (keyObj) g_py.Py_DecRef(keyObj);
-                    if (valueObj) g_py.Py_DecRef(valueObj);
-                    if (args) g_py.Py_DecRef(args);
-                    g_py.PyErr_Clear();
-                    rollback();
-                    g_py.Py_DecRef(backup);
-                    g_py.Py_DecRef(updateMethod);
-                    g_py.Py_DecRef(configData);
-                    g_py.Py_DecRef(config);
-                    return job.Fail(500, "config_write_failed", "构造写入参数失败：" + item.key);
-                }
-                g_py.PyTuple_SetItem(args, 0, keyObj);      // steals
-                g_py.PyTuple_SetItem(args, 1, valueObj);    // steals
-                PyObject* applied = g_py.PyObject_CallObject(updateMethod, args);
-                g_py.Py_DecRef(args);
-                if (!applied) {
-                    g_py.PyErr_Clear();
-                    rollback();
-                    g_py.Py_DecRef(backup);
-                    g_py.Py_DecRef(updateMethod);
-                    g_py.Py_DecRef(configData);
-                    g_py.Py_DecRef(config);
-                    return job.Fail(500, "config_write_failed", "宿主 update 调用失败：" + item.key);
-                }
-                g_py.Py_DecRef(applied);
-                // 回读核验：必须与写入值相等。
-                PyObject* readKey = g_py.PyUnicode_FromString(item.key.c_str());
-                PyObject* readback = readKey ? g_py.PyDict_GetItemWithError(configData, readKey) : nullptr;
-                if (readKey) g_py.Py_DecRef(readKey);
-                if (!readback) {
-                    g_py.PyErr_Clear();
-                    rollback();
-                    g_py.Py_DecRef(backup);
-                    g_py.Py_DecRef(updateMethod);
-                    g_py.Py_DecRef(configData);
-                    g_py.Py_DecRef(config);
-                    return job.Fail(500, "config_verify_failed",
-                                    "字段 " + item.key + " 写入后回读不到，已恢复原配置");
-                }
-                PyObject* expectedValue = host.VarToPython(item.value);
-                int equal = expectedValue ? g_py.PyObject_RichCompareBool(readback, expectedValue, kPyEq) : -1;
-                if (expectedValue) g_py.Py_DecRef(expectedValue);
-                if (equal != 1) {
-                    g_py.PyErr_Clear();
-                    rollback();
-                    g_py.Py_DecRef(backup);
-                    g_py.Py_DecRef(updateMethod);
-                    g_py.Py_DecRef(configData);
-                    g_py.Py_DecRef(config);
-                    return job.Fail(500, "config_verify_failed",
-                                    "字段 " + item.key + " 写入后回读不一致，已恢复原配置");
-                }
+                PyRef key(g_py.PyUnicode_FromString(item.key.c_str()));
+                PyRef value(host.VarToPython(item.value));
+                PyRef args(g_py.PyTuple_New(2));
+                if (!key || !value || !args) return rollback("构造写入参数失败");
+                g_py.PyTuple_SetItem(args.get(), 0, key.release());
+                g_py.PyTuple_SetItem(args.get(), 1, value.release());
+                PyRef applied(g_py.PyObject_CallObject(update.get(), args.get()));
+                if (!applied) return rollback("宿主写入失败：" + item.key);
             }
-            g_py.Py_DecRef(backup);
-            g_py.Py_DecRef(updateMethod);
-            PyObject* finalData = host.Attr(config, "data");
-            if (finalData && TypeIs(finalData, g_py.pyDictType)) {
-                JVar finalVar;
-                if (host.VarFromPython(job, finalData, 0, finalVar)) {
-                    data->newConfigHash = CanonicalHash(finalVar);
-                }
-                g_py.Py_DecRef(finalData);
+            auto finalData = host.Get(config.get(), "data");
+            if (!TypeIs(finalData.get(), g_py.pyDictType)) return rollback("无法回读配置");
+            for (const auto& item : items) {
+                auto observed = DictValue(finalData.get(), item.key);
+                PyRef expected(host.VarToPython(item.value));
+                if (!observed || !expected || g_py.PyObject_RichCompareBool(observed.get(), expected.get(), kPyEq) != 1)
+                    return rollback("配置回读不一致：" + item.key);
             }
-            g_py.Py_DecRef(configData);
-            g_py.Py_DecRef(config);
+            JVar finalVar;
+            if (!host.VarFromPython(job, finalData.get(), 0, finalVar)) return rollback("无法确认配置内容");
+            data->newConfigHash = CanonicalHash(finalVar);
+            if (data->newConfigHash.empty()) return rollback("无法确认配置版本");
             return true;
         },
         kDispatchWaitMs);
@@ -1868,8 +2097,9 @@ pudding::disclosure::Object CapabilitySnapshot() {
     for (const auto& app : data->catalog.apps) {
         auto item = d::Item("app." + app.appId, app.appName, "application", "宿主已注册应用；配置组和参数须读取当前目录详情", "runtime:applicationFactoryMap");
         d::Object args; d::Text(args, L"appId", app.appId);
-        d::Route(item, "zzz.http.catalog.describe", args, !app.internalApp,
-            app.internalApp ? "内部应用只供宿主固定入口使用" : "");
+        bool supported = !app.internalApp || app.appId == data->catalog.groupAppId;
+        d::Route(item, "plugin.zzz.catalog.describe", args, supported,
+            supported ? "" : "内部应用只供宿主固定入口使用");
         d::Flag(item, L"presentInHost", true); items.Append(item);
     }
     snapshot.Insert(L"items", items); return snapshot;
@@ -1917,7 +2147,9 @@ void ToolHostDynamic(const std::string& route, const pudding::disclosure::Object
                 auto member = d::Text(selector, L"member");
                 if (IsSensitiveKey(member) || IsForbiddenWriteKey(member)) return "受限字段不能通过动态入口读写";
                 if (d::Text(payload, L"operation") == "invoke" &&
-                    (member == "run_application_async" || member == "stop_running" || member == "get_config"))
+                    (member == "run_application_async" || member == "run_application" || member == "stop_running" ||
+                     member == "switch_context_pause_and_run" || member == "set_app_enable" || member == "set_app_order" ||
+                     member == "set_one_dragon_app_enable" || member == "get_config"))
                     return "该入口已有常规任务或配置接口；不得绕过内部应用、实例和配置组校验";
                 if (d::Text(payload, L"operation") == "invoke") {
                     CatalogData catalog;
@@ -1935,7 +2167,8 @@ void ToolHostDynamic(const std::string& route, const pudding::disclosure::Object
                     if (name == "_config_cache" || name == "data") return "已加载应用配置由常规版本化配置接口管理";
                 }
                 if (d::Text(payload, L"operation") == "set" &&
-                    (member == "is_context_stop" || member == "is_context_running" || member == "is_context_pause"))
+                    (member == "_run_state" || member == "is_context_stop" || member == "is_context_running" ||
+                     member == "is_context_pause"))
                     return "不能直接改运行状态字段冒充启动、暂停或停止";
                 return "";
             };
@@ -1976,6 +2209,7 @@ void HandleTool(const std::string& path, const std::string& body, ToolResponse& 
     else if (path == "/catalog/describe") ToolCatalogDescribe(parsed, response);
     else if (path == "/api/read") ToolApiRead(parsed, response);
     else if (path == "/api/invoke") ToolApiInvoke(parsed, response);
+    else if (path == "/group/read" || path == "/group/update") ToolGroup(parsed, path == "/group/update", response);
     else if (path == "/config/read") ToolConfigRead(parsed, response);
     else if (path == "/config/update") ToolConfigUpdate(parsed, response);
     else if (path == "/bridge/stop") {

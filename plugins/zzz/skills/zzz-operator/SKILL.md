@@ -16,7 +16,7 @@ requiresProviders: zzz
 | 独立应用、组合与内部应用 | [应用目录](references/applications.md) |
 | 账号实例、配置组与当前上下文 | [实例与分组](references/instances.md) |
 | 已加载配置、有限写入与保存 | [配置修改](references/settings.md) |
-| 提交、运行、暂停状态与停止 | [执行与停止](references/execution.md) |
+| 单项或整组提交、暂停、继续与停止 | [执行与停止](references/execution.md) |
 | 最近结果、当前任务和证据归属 | [状态与结果](references/results.md) |
 | 缺项、错误修正与答复 | [共通判断](references/shared.md) |
 

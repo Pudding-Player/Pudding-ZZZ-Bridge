@@ -19,7 +19,7 @@ if not exist "%ROOT%\.git" if not exist "%ROOT%\Cargo.toml" set "ROOT=%~dp0"
 set "OUT=%ROOT%\target\bridge\zzz"
 if defined PUDDING_BUILD_OUTPUT set "OUT=%PUDDING_BUILD_OUTPUT%"
 set "OBJ=%OUT%\obj"
-set "WORK=%ROOT%\target\.tmp\local-adapters"
+set "WORK=%ROOT%\target\tmp"
 
 if defined PUDDING_BUILD_TMP set "WORK=%PUDDING_BUILD_TMP%"
 if not exist "%OUT%" mkdir "%OUT%"
@@ -29,11 +29,7 @@ if not exist "%WORK%" mkdir "%WORK%" 2>nul
 rem Keep tool temporary files inside the project, never the system Temp.
 set "TEMP=%WORK%"
 set "TMP=%WORK%"
-
-if exist "%ROOT%\scripts\generate-adapter-disclosure.mjs" (
-    node "%ROOT%\scripts\generate-adapter-disclosure.mjs" --plugin=zzz
-    if errorlevel 1 exit /b 1
-)
+set "TMPDIR=%WORK%"
 
 set "TESTONLY="
 if "%~1"=="--test" set "TESTONLY=1"
@@ -59,6 +55,20 @@ call "%VCVARS%" >nul
 if errorlevel 1 (
     echo build.cmd: vcvars64.bat failed. 1>&2
     exit /b 1
+)
+
+rem Some standalone Build Tools installations omit SDK paths from vcvars.
+if not exist "%WindowsSdkDir%Include\%WindowsSDKVersion%um\Windows.h" (
+    set "KITS=%ProgramFiles(x86)%\Windows Kits\10"
+    set "SDK="
+    for /f "delims=" %%V in ('dir /b /ad /o-n "!KITS!\Include\10.*" 2^>nul') do (
+        if not defined SDK if exist "!KITS!\Include\%%V\um\Windows.h" if exist "!KITS!\Include\%%V\cppwinrt\winrt\Windows.Data.Json.h" if exist "!KITS!\Lib\%%V\um\x64\WindowsApp.lib" if exist "!KITS!\Lib\%%V\ucrt\x64\ucrt.lib" set "SDK=%%V"
+    )
+    if defined SDK (
+        for %%D in (ucrt shared um winrt cppwinrt) do set "INCLUDE=!INCLUDE!;!KITS!\Include\!SDK!\%%D"
+        set "LIB=!LIB!;!KITS!\Lib\!SDK!\ucrt\x64;!KITS!\Lib\!SDK!\um\x64"
+        set "PATH=!KITS!\bin\!SDK!\x64;!PATH!"
+    )
 )
 
 set "COMMON=/nologo /std:c++20 /EHsc /utf-8 /MT /W4 /DWIN32 /D_WINDOWS /DNOMINMAX /c"
