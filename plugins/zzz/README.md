@@ -85,7 +85,7 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 
 ## 使用流程
 
-在 Pudding 中通过「工具与扩展 → 插件 → 检查更新」打开[插件发布页](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge/releases)。
+在「工具与扩展 → 插件」打开绝区零一条龙，从右上角「更多」选择「检查更新」。发现新版后点击「查看新版」，也可直接访问[插件发布页](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge/releases)。
 停用插件后导入新版交付目录，按下面的连接步骤重新启用。交付目录的 `bridge-package.json` 记录包内文件的大小和 SHA-256，原生文件另附校验值。
 
 随包说明见[连接与任务](skills/zzz-assistant/SKILL.md)及[操作手册](skills/zzz-operator/SKILL.md)。
