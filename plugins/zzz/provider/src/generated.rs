@@ -286,7 +286,7 @@ fn connect(args: &Value) -> Result<Value> {
         }
         connection.request(
             profile_text("stopPath"),
-            &json!({}),
+            &json!({"confirm":true}),
             Duration::from_secs(10),
         )?;
         for _ in 0..20 {
@@ -688,7 +688,7 @@ fn call(params: &Value) -> Result<Value> {
             }
             connection.request(
                 profile_text("stopPath"),
-                &json!({}),
+                &json!({"confirm":true}),
                 Duration::from_secs(10),
             )?;
             for _ in 0..10 {
