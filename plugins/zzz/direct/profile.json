@@ -1,0 +1,10 @@
+{
+  "description": "连接一条龙官方后端，查看服务状态、当前实例的应用和操作目录。此本机连接只读。",
+  "binary": "release/pudding-zzz-direct.exe",
+  "tools": [
+    "status",
+    "catalog.search",
+    "catalog.describe",
+    "operations.search"
+  ]
+}

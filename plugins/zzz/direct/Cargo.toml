@@ -1,0 +1,19 @@
+[package]
+name = "pudding-zzz-direct"
+version = "0.6.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "pudding-zzz-direct"
+path = "main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.4.1", default-features = false }
+
+[profile.release]
+strip = true
