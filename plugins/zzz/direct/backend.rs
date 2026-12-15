@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use ureq::Agent;
 
+#[path = "reflection.rs"]
+mod reflection;
+
 type Result<T> = std::result::Result<T, &'static str>;
 const OFFLINE: &str = "无法连接一条龙，请先开启本机后端服务。";
 const INVALID: &str = "一条龙服务返回了无法识别的数据。";
@@ -81,11 +84,18 @@ fn agent(timeout_ms: u64) -> Agent {
 }
 
 fn get<T: DeserializeOwned>(client: &Agent, path: &'static str, max: u64) -> Result<T> {
-    let mut response = client
+    let response = client
         .get(format!("http://127.0.0.1:23001{path}"))
         .header("Accept", "application/json")
         .call()
         .map_err(|_| OFFLINE)?;
+    decode_http(response, max)
+}
+
+fn decode_http<T: DeserializeOwned>(
+    mut response: ureq::http::Response<ureq::Body>,
+    max: u64,
+) -> Result<T> {
     if response.status() != 200 || response.body().mime_type() != Some("application/json") {
         return Err(INVALID);
     }

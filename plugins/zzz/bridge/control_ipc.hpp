@@ -20,7 +20,7 @@
 
 #include "zzz_bridge_abi.h"
 
-#define ZZZ_PIPE_PREFIX L"\\\\.\\pipe\\Pudding.ZzzBridge."
+#define ZZZ_PIPE_PREFIX L"\\\\.\\pipe\\Pudding.ZzzBridge.runtime2."
 
 constexpr uint32_t ZZZ_CTRL_MAGIC_REQUEST = 0x3151425Au;  // 'ZBQ1'
 constexpr uint32_t ZZZ_CTRL_MAGIC_REPLY = 0x3152425Au;    // 'ZBR1'
@@ -43,6 +43,10 @@ struct ZzzControlReply {
 };
 #pragma pack(pop)
 
-inline std::wstring ZzzPipeNameForPid(DWORD pid) {
-    return std::wstring(ZZZ_PIPE_PREFIX) + std::to_wstring(pid);
+inline std::wstring ZzzImageTag(std::wstring path = {}) {
+    if(path.empty()){HMODULE module=nullptr;wchar_t file[32768]{};GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&ZzzImageTag),&module);GetModuleFileNameW(module,file,32768);path=file;}
+    auto end=path.find_last_of(L"\\/");if(end==std::wstring::npos)return L"default";auto parent=path.substr(0,end);auto start=parent.find_last_of(L"\\/");return parent.substr(start==std::wstring::npos?0:start+1);
+}
+inline std::wstring ZzzPipeNameForPid(DWORD pid, const std::wstring& dllPath = {}) {
+    return std::wstring(ZZZ_PIPE_PREFIX) + ZzzImageTag(dllPath) + L"." + std::to_wstring(pid);
 }

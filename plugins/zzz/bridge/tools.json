@@ -60,7 +60,7 @@
   },
   {
     "path": "/api/read",
-    "name": "api.read",
+    "name": "native.read",
     "title": "读取运行状态",
     "description": "读取宿主运行上下文的白名单字段：运行状态（stop/running/pause）、当前应用、最近一次应用运行结果、最近一次指令结果、初始化就绪与当前账号实例。",
     "inputSchema": {
@@ -91,7 +91,7 @@
   },
   {
     "path": "/api/invoke",
-    "name": "api.invoke",
+    "name": "native.invoke",
     "title": "运行、暂停、继续或停止",
     "description": "run 在当前实例运行一个独立应用。runGroup 按宿主已有的一条龙设置及实例范围提交整个组合，先核对 group.read 和目录，不修改设置。两者的 accepted 只代表提交。pause 和 resume 分别确认暂停与继续，stop 仅确认逻辑停止。",
     "inputSchema": {
@@ -600,6 +600,143 @@
           "maximum": 60
         }
       },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "runtime.catalog",
+    "path": "/runtime/catalog",
+    "title": "宿主本体 runtime.catalog",
+    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "runtime.describe",
+    "path": "/runtime/describe",
+    "title": "宿主本体 runtime.describe",
+    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "methodId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "methodId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "runtime.invoke",
+    "path": "/runtime/invoke",
+    "title": "宿主本体 runtime.invoke",
+    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "methodId": {
+          "type": "string"
+        },
+        "catalogVersion": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "methodId",
+        "catalogVersion",
+        "arguments"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "runtime.release",
+    "path": "/runtime/release",
+    "title": "宿主本体 runtime.release",
+    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "objectId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "path": "/runtime/call",
+    "name": "runtime.call",
+    "title": "宿主对象 call",
+    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectId": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "array"
+        },
+        "keywords": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "objectId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "path": "/runtime/await",
+    "name": "runtime.await",
+    "title": "宿主对象 await",
+    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectId": {
+          "type": "string"
+        },
+        "loopObjectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "objectId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "path": "/runtime/poll",
+    "name": "runtime.poll",
+    "title": "宿主对象 poll",
+    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "objectId"
+      ],
       "additionalProperties": false
     }
   }

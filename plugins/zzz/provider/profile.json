@@ -1,0 +1,21 @@
+{
+  "id": "zzz",
+  "dll": "zzz_bridge.dll",
+  "injector": "zzz_injector.exe",
+  "tokenEnvironment": "ZZZ_BRIDGE_TOKEN",
+  "port": 23101,
+  "stopPath": "/bridge/stop",
+  "processNames": [
+    "python.exe",
+    "pythonw.exe",
+    "OneDragon.exe",
+    "ZenlessZoneZero-OneDragon.exe"
+  ],
+  "windowTitles": [
+    "绝区零",
+    "一条龙",
+    "OneDragon"
+  ],
+  "settingCatalog": false,
+  "taskCatalog": false
+}

@@ -7,6 +7,9 @@ alwaysLoad: true
 ---
 # 绝区零一条龙使用约定
 
+本插件以宿主本体为能力边界，不以现成 MCP 或旧业务工具列表为边界。先用 api.search / api.describe 定位真实接口，读取用 api.read，修改和执行用 api.invoke。内存字段变更、官方保存、任务受理和业务完成分别核对。
+
+
 本插件连接绝区零一条龙已有的应用与运行上下文。应用、账号实例、配置组、宿主当前执行和游戏账号不是同一个对象；不能套用其他助手的配置组、任务清单或运行语义。
 
 查询某实例的应用记录用 `records.list`。预览整组执行用 `group.preview`，按 `hasMore` 翻页，保留实例轮换和组内顺序。`unloadedInstances` 中的实例需要先在宿主加载。`recordLoaded=false` 只说明缓存缺失，历史成功不代表今天已完成。

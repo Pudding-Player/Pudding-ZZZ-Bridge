@@ -161,8 +161,8 @@ HttpProbe PostStatus(uint16_t port, const std::string& token) {
 
 // 经命名管道控制面下发启动指令；服务器 PID 必须等于显式目标，
 // 核对通过之前不发送令牌。回执是 DLL 侧 StartBridgeCore 的真实结果码。
-bool SendStartOverPipe(DWORD targetPid, uint32_t port, const std::string& token, uint32_t& resultCode) {
-    const std::wstring pipeName = ZzzPipeNameForPid(targetPid);
+bool SendStartOverPipe(DWORD targetPid, uint32_t port, const std::string& token, const std::wstring& dllPath, uint32_t& resultCode) {
+    const std::wstring pipeName = ZzzPipeNameForPid(targetPid,dllPath);
     if (!::WaitNamedPipeW(pipeName.c_str(), 15000)) {
         resultCode = 140;
         return false;
@@ -408,7 +408,7 @@ int wmain(int argc, wchar_t** argv) {
 
         // 控制面：管道服务器 PID 核对通过后才发令牌；回执是 DLL 侧真实结果。
         uint32_t resultCode = 0;
-        if (!SendStartOverPipe(pid, port, token, resultCode)) {
+        if (!SendStartOverPipe(pid, port, token, dllPath, resultCode)) {
             Fail(L"控制面启动失败（" + std::to_wstring(resultCode) +
                  L"：140=管道未就绪，141/143/144=连接或协议失败，142=服务器 PID 不符，"
                  L"110=无 CPython，111=C API 不全，112=解释器未初始化，122=端口占用，"

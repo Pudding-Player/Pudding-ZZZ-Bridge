@@ -40,6 +40,8 @@
 #include "zzz_bridge_abi.h"
 #include "zzz_pure.hpp"
 #include "generated/python_view.hpp"
+#include "generated/python_runtime.hpp"
+#include "control_ipc.hpp"
 #include "generated/contracts.hpp"
 #include "generated/mcp_http.hpp"
 
@@ -1122,6 +1124,8 @@ void ToolStatus(const JVar& /*body*/, ToolResponse& response) {
     JVar root{JVar::T::Obj};
     root.obj.emplace_back("bridge", JVar{JVar::T::Str, false, 0, 0, kBridgeName});
     root.obj.emplace_back("bridgeVersion", JVar{JVar::T::Str, false, 0, 0, kBridgeVersion});
+    root.obj.emplace_back("policyRevision", JVar{JVar::T::Str, false, 0, 0, "2026-12-15.3"});
+    root.obj.emplace_back("nativeImage", JVar{JVar::T::Str, false, 0, 0, winrt::to_string(winrt::hstring(ZzzImageTag()))});
     root.obj.emplace_back("host", std::move(host));
     root.obj.emplace_back("catalogHash",
                           JVar{JVar::T::Str, false, 0, 0, data->catalog.Hash()});
@@ -2281,6 +2285,18 @@ void ToolHostDynamic(const std::string& route, const pudding::disclosure::Object
 }
 
 void HandleTool(const std::string& path, const std::string& body, ToolResponse& response) {
+    if (path.rfind("/runtime/", 0) == 0) {
+        namespace d = pudding::disclosure;
+        auto args = d::Object::Parse(winrt::to_hstring(body)); auto output = std::make_shared<d::Object>();
+        auto result = DispatchHost([path, args, output](HostJob& job) {
+            if (!g_state.host.LocateContext(job)) return false;
+            static auto* runtime = new d::PythonRuntime<PyObject>(FindLoadedPython(), {"zzz_od", "one_dragon"});
+            *output = runtime->Handle(path, args, {{"context", g_state.host.ctx}}); return true;
+        }, 30000);
+        if (result.outcome != DispatchOutcome::Executed || !result.ok) { ApplyDispatchFailure(result, response); return; }
+        response.status = output->HasKey(L"error") ? 409 : 200;
+        response.json = winrt::to_string(output->Stringify()); return;
+    }
     if (path == "/capabilities/search" || path == "/capabilities/describe" || path == "/host/inspect" || path == "/host/prepare" || path == "/host/invoke" || path == "/host/set") {
         try {
             auto args = pudding::disclosure::Object::Parse(winrt::to_hstring(body));

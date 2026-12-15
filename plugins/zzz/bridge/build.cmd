@@ -94,7 +94,10 @@ if errorlevel 1 goto :fail
 link %LINKFLAGS% /OUT:"%OUT%\zzz_injector.exe" "%OBJ%\injector.obj" ws2_32.lib
 if errorlevel 1 goto :fail
 
-if /i "%~1"=="--production" exit /b 0
+if /i "%~1"=="--production" (
+    call "%~dp0..\provider\build.cmd"
+    exit /b !errorlevel!
+)
 
 :build_tests
 echo [zzz-bridge] compiling zzz_tests.exe (pure logic only, not executed here)
