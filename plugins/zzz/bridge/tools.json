@@ -614,6 +614,23 @@
         "refresh": {
           "type": "boolean",
           "description": "重建本体结构目录；普通调用复用已编译目录并在执行前核对现场对象和签名。"
+        },
+        "query": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "all": {
+          "type": "boolean",
+          "description": "仅用于完整元数据导出；正常发现使用分页。"
         }
       },
       "required": [],
