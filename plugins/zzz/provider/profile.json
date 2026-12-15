@@ -17,5 +17,6 @@
     "OneDragon"
   ],
   "settingCatalog": false,
-  "taskCatalog": false
+  "taskCatalog": false,
+  "servicePort": 23001
 }

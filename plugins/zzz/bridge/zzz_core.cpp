@@ -201,6 +201,7 @@ struct QtCall {
 
 struct QtPosterState {
     bool ready = false;              // 启动时一次性验证成功
+    bool asyncio = false;
     PyObject* singleShot = nullptr;  // PySide6.QtCore.QTimer.singleShot（强引用）
     PyObject* context = nullptr;     // QApplication.instance() 现存实例（强引用）
 };
@@ -303,6 +304,26 @@ bool EnsureQtPoster() {
     return true;
 }
 
+// 后台形态复用宿主主线程现存 asyncio 循环；不创建 QApplication、不启动解释器。
+bool EnsureAsyncPoster() {
+    auto modules=g_py.PyImport_GetModuleDict();if(!modules)return false;
+    auto tasks=g_py.PyDict_GetItemString(modules,"asyncio.tasks"),threading=g_py.PyDict_GetItemString(modules,"threading");
+    if(!tasks||!threading)return false;
+    auto drop=[](PyObject* object){if(object)g_py.Py_DecRef(object);};using Ref=std::unique_ptr<PyObject,decltype(drop)>;
+    auto own=[&](PyObject* object){return Ref(object,drop);};
+    auto main=own(g_py.PyObject_GetAttrString(threading,"main_thread"));auto thread=own(main?g_py.PyObject_CallObject(main.get(),nullptr):nullptr);auto ident=own(thread?g_py.PyObject_GetAttrString(thread.get(),"ident"):nullptr);
+    if(!ident){g_py.PyErr_Clear();return false;}auto mainId=g_py.PyLong_AsLongLong(ident.get());
+    auto known=own(g_py.PyObject_GetAttrString(tasks,"_all_tasks"));
+    auto sequence=reinterpret_cast<PyObject*(*)(PyObject*)>(GetProcAddress(FindLoadedPython(),"PySequence_List"));
+    auto objects=own(known&&sequence?sequence(known.get()):nullptr);if(!objects){g_py.PyErr_Clear();return false;}
+    for(intptr_t i=0;i<g_py.PyList_Size(objects.get());++i){auto task=g_py.PyList_GetItem(objects.get(),i);auto getter=own(g_py.PyObject_GetAttrString(task,"get_loop"));auto loop=own(getter?g_py.PyObject_CallObject(getter.get(),nullptr):nullptr);if(!loop){g_py.PyErr_Clear();continue;}
+        auto id=own(g_py.PyObject_GetAttrString(loop.get(),"_thread_id"));if(!id||g_py.PyLong_AsLongLong(id.get())!=mainId){g_py.PyErr_Clear();continue;}
+        auto running=own(g_py.PyObject_GetAttrString(loop.get(),"is_running"));auto ready=own(running?g_py.PyObject_CallObject(running.get(),nullptr):nullptr);if(!ready||g_py.PyObject_IsTrue(ready.get())!=1){g_py.PyErr_Clear();continue;}
+        auto post=own(g_py.PyObject_GetAttrString(loop.get(),"call_soon_threadsafe"));if(!post){g_py.PyErr_Clear();continue;}
+        g_qtPoster.singleShot=post.release();g_qtPoster.context=loop.release();g_qtPoster.asyncio=true;g_qtPoster.ready=true;return true;
+    }return false;
+}
+
 // 生产投递入口：GIL 仅在创建与投递期间持有，等待回调期间已释放。
 // 返回 0 = 已投递（所有权经 capsule 转移给 Qt 队列）；非 0 = 投递失败且
 // arg 已释放（deadline 超限、poster 不可用、Qt 拒绝调用等，一律明确失败，
@@ -348,8 +369,8 @@ int ZzzPostViaQt(int (*func)(void*), void (*discard)(void*), void* arg, DWORD bu
             ownershipTransferred = true;
             break;
         }
-        PyObject* zero = g_py.PyLong_FromLongLong(0);
-        PyObject* args = zero ? g_py.PyTuple_New(3) : nullptr;
+        PyObject* zero = g_qtPoster.asyncio ? nullptr : g_py.PyLong_FromLongLong(0);
+        PyObject* args = (g_qtPoster.asyncio || zero) ? g_py.PyTuple_New(g_qtPoster.asyncio ? 1 : 3) : nullptr;
         if (!args) {
             if (zero) g_py.Py_DecRef(zero);
             g_py.PyErr_Clear();
@@ -358,10 +379,13 @@ int ZzzPostViaQt(int (*func)(void*), void (*discard)(void*), void* arg, DWORD bu
             ownershipTransferred = true;
             break;
         }
-        g_py.PyTuple_SetItem(args, 0, zero);  // steals zero
-        g_py.Py_IncRef(g_qtPoster.context);
-        g_py.PyTuple_SetItem(args, 1, g_qtPoster.context);  // steals our reference
-        g_py.PyTuple_SetItem(args, 2, callback);            // steals callback
+        if(g_qtPoster.asyncio)g_py.PyTuple_SetItem(args,0,callback);
+        else {
+            g_py.PyTuple_SetItem(args, 0, zero);
+            g_py.Py_IncRef(g_qtPoster.context);
+            g_py.PyTuple_SetItem(args, 1, g_qtPoster.context);
+            g_py.PyTuple_SetItem(args, 2, callback);
+        }
         PyObject* result = g_py.PyObject_Call(g_qtPoster.singleShot, args, nullptr);
         g_py.Py_DecRef(args);
         if (!result) {
@@ -2495,7 +2519,7 @@ uint32_t StartBridgeCore(const ZzzBridgeConfig& config) {
     // QApplication 实例；失败即拒绝启动（fail closed），不降级 pending 路线。
     {
         PyGilState posterGil = g_py.PyGILState_Ensure();
-        bool posterReady = EnsureQtPoster();
+        bool posterReady = EnsureQtPoster() || EnsureAsyncPoster();
         g_py.PyGILState_Release(posterGil);
         if (!posterReady) { giveUp(); return 105; }
         if (!g_postCall) g_postCall = &ZzzPostViaQt;
