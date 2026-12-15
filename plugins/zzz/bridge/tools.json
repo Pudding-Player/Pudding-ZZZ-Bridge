@@ -610,7 +610,12 @@
     "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "refresh": {
+          "type": "boolean",
+          "description": "重建本体结构目录；普通调用复用已编译目录并在执行前核对现场对象和签名。"
+        }
+      },
       "required": [],
       "additionalProperties": false
     }
