@@ -549,5 +549,58 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "path": "/records/list",
+    "name": "records.list",
+    "title": "按实例查看一条龙应用运行记录",
+    "description": "读取指定实例的已加载应用记录，默认当前实例。可按 appId 精确查询。未加载记录不等于未执行，历史结果不能替代本轮核验。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instanceIdx": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "path": "/group/preview",
+    "name": "group.preview",
+    "title": "预览一条龙多实例运行顺序",
+    "description": "按本次实际轮换和组内排列列出已启用应用及缓存记录。complete 为假时核对 unloadedInstances，不能把未加载的实例当作空组。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "additionalProperties": false
+    }
   }
 ]

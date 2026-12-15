@@ -13,6 +13,8 @@ Streamable HTTP 入口为 `http://127.0.0.1:23101/mcp`。
 - 任务控制提供运行、暂停、继续和停止。普通应用沿用当前实例，整组执行沿用宿主选定的实例范围。其他内部应用仅可查看详情。
 - 配置只读取已加载内容。键值配置支持有限修改，组合配置仅展示已识别的分区结构。插件不为具体玩法指定必须配置的字段。
 
+- 查询某实例的应用记录用 `records.list`。预览整组执行用 `group.preview`，按 `hasMore` 翻页，保留实例轮换和组内顺序。`unloadedInstances` 中的实例需要先在宿主加载。`recordLoaded=false` 只说明缓存缺失，历史成功不代表今天已完成。
+
 ## 组成
 
 | 文件 | 作用 |
@@ -85,7 +87,7 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 
 ## 使用流程
 
-在「工具与扩展 → 插件」打开绝区零一条龙，从右上角「更多」选择「检查更新」。发现新版后点击「查看新版」，也可直接访问[插件发布页](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge/releases)。
+在「工具与扩展 → 插件」打开绝区零一条龙，从右上角「更多」选择「检查更新」。发现新版后点击「查看新版」，也可直接访问[插件发布页](https://cnb.cool/pudding-player/Pudding/-/releases/tag/zzz-v0.6.0)。
 停用插件后导入新版交付目录，按下面的连接步骤重新启用。交付目录的 `bridge-package.json` 记录包内文件的大小和 SHA-256，原生文件另附校验值。
 
 随包说明见[连接与任务](skills/zzz-assistant/SKILL.md)及[操作手册](skills/zzz-operator/SKILL.md)。

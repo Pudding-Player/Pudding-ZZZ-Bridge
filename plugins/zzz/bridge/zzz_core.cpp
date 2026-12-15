@@ -1184,6 +1184,16 @@ void ToolCatalogSearch(const JVar& body, ToolResponse& response) {
     response.json = SerializeJVar(root);
 }
 
+// 只读工厂已经加载的记录，避免为查询创建配置文件。日期和状态属于上次记录，
+// 日常和周常的重置由各应用决定，不能从历史成功推断今日已经完成。
+JVar CachedRecord(PyObject* factory, long long idx) {
+    auto& host = g_state.host;
+    auto records = host.Get(factory, "_run_record_cache");
+    auto record = DictValue(records.get(), std::to_string(idx));
+    return host.Snapshot(record.get(), {{"status","run_status"}, {"date","dt"}, {"time","run_time"},
+                                       {"period","record_period"}, {"refreshHourOffset","game_refresh_hour_offset"}});
+}
+
 void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
     std::string appId;
     if (!FieldString(body, "appId", appId) || !IsValidAppId(appId)) {
@@ -1227,9 +1237,7 @@ void ToolCatalogDescribe(const JVar& body, ToolResponse& response) {
                 std::replace(module.begin(), module.end(), '.', '/');
                 data->appInfo.obj.emplace_back("sourcePath", JVar{JVar::T::Str, false, 0, 0, "src/" + module + ".py"});
             }
-            auto records = host.Get(factory.get(), "_run_record_cache");
-            auto record = DictValue(records.get(), std::to_string(idx));
-            data->runRecord = host.Snapshot(record.get(), {{"status","run_status"}, {"date","dt"}, {"time","run_time"}});
+            data->runRecord = CachedRecord(factory.get(), idx);
             host.CollectCachedGroups(factory.get(), idx, data->cachedGroups);
             if (group.empty()) {
                 group = data->catalog.defaultGroupId;
@@ -1769,6 +1777,87 @@ bool ChangeGroup(HostJob& job, PyObject* group, const JVar& body, const CatalogD
     return true;
 }
 
+// 两个视图共用同一次目录快照。预览遵从宿主的轮换顺序，记录列表可查看任意登记实例。
+void ToolRecords(const JVar& body, bool preview, ToolResponse& response) {
+    long long offset = 0, limit = 30;
+    if ((FindField(body, "offset") && !FieldInteger(body, "offset", offset)) ||
+        (FindField(body, "limit") && !FieldInteger(body, "limit", limit)) ||
+        offset < 0 || offset > 100000 || limit < 1 || limit > 60 ||
+        (preview && (FindField(body, "instanceIdx") || FindField(body, "appId")))) {
+        response.status = 400;
+        response.json = ErrorJson("invalid_page", "请检查分页参数，组合预览的实例范围由宿主确定");
+        return;
+    }
+    auto root = std::make_shared<JVar>(JVar{JVar::T::Obj});
+    auto result = DispatchHost([root, body, preview, offset, limit](HostJob& job) {
+        auto& host = g_state.host;
+        CatalogData catalog;
+        if (!host.CollectCatalog(job, catalog)) return false;
+        auto run = host.Get(host.ctx, "run_context");
+        auto factories = host.Get(run.get(), "_application_factory_map");
+        if (!factories) return job.Fail(503, "unavailable", "应用工厂尚未加载");
+        catalog.AppendScope(*root);
+        root->obj.emplace_back("catalogHash", JVar{JVar::T::Str, false, 0, 0, catalog.Hash()});
+        JVar rows{JVar::T::Arr}, missing{JVar::T::Arr};
+        long long total = 0;
+        auto append = [&](long long idx, const std::string& id, JVar item) {
+            if (total++ < offset || static_cast<long long>(rows.arr.size()) >= limit) return;
+            auto factory = DictValue(factories.get(), id);
+            auto record = CachedRecord(factory.get(), idx);
+            item.obj.emplace_back("instanceIdx", JVar{JVar::T::Int, false, idx});
+            item.obj.emplace_back("recordLoaded", JVar{JVar::T::Bool, record.t == JVar::T::Obj});
+            item.obj.emplace_back("record", std::move(record));
+            rows.arr.push_back(std::move(item));
+        };
+        if (preview) {
+            if (!IsValidGroupId(catalog.defaultGroupId) || catalog.groupInstances.arr.empty())
+                return job.Fail(409, "group_unavailable", "尚未取得一条龙实例范围");
+            auto manager = host.Get(host.ctx, "app_group_manager");
+            auto cache = host.Get(manager.get(), "_config_cache");
+            for (const auto& instance : catalog.groupInstances.arr) {
+                auto group = DictValue(cache.get(), std::to_string(instance.i) + "_" + catalog.defaultGroupId);
+                if (!group) {
+                    missing.arr.push_back(instance);
+                    continue;
+                }
+                JVar items;
+                if (!GroupItems(job, group.get(), catalog, items)) return false;
+                for (auto& item : items.arr) {
+                    if (!FindField(item, "enabled")->b) continue;
+                    auto id = FindField(item, "appId")->s;
+                    append(instance.i, id, std::move(item));
+                }
+            }
+            root->obj.emplace_back("complete", JVar{JVar::T::Bool, missing.arr.empty()});
+            root->obj.emplace_back("unloadedInstances", std::move(missing));
+        } else {
+            auto idx = catalog.currentInstanceIdx;
+            if ((FindField(body, "instanceIdx") && !FieldInteger(body, "instanceIdx", idx)) ||
+                !catalog.HasInstance(idx)) return job.Fail(422, "unknown_instance", "请选择已登记的实例");
+            std::string target;
+            if (FindField(body, "appId") && (!FieldString(body, "appId", target) || !IsValidAppId(target)))
+                return job.Fail(400, "bad_app_id", "请使用完整应用标识");
+            for (const auto& app : catalog.apps) {
+                if (!target.empty() && app.appId != target) continue;
+                JVar item{JVar::T::Obj};
+                item.obj.emplace_back("appId", JVar{JVar::T::Str, false, 0, 0, app.appId});
+                item.obj.emplace_back("appName", JVar{JVar::T::Str, false, 0, 0, app.appName});
+                append(idx, app.appId, std::move(item));
+            }
+            if (!target.empty() && !total) return job.Fail(404, "app_not_found", "当前实例没有登记该应用");
+        }
+        root->obj.emplace_back("total", JVar{JVar::T::Int, false, total});
+        root->obj.emplace_back("hasMore", JVar{JVar::T::Bool, offset + limit < total});
+        root->obj.emplace_back("items", std::move(rows));
+        return true;
+    }, kDispatchWaitMs);
+    if (result.outcome != DispatchOutcome::Executed || !result.ok) {
+        ApplyDispatchFailure(result, response);
+        return;
+    }
+    response.json = SerializeJVar(*root);
+}
+
 void ToolGroup(const JVar& body, bool update, ToolResponse& response) {
     auto root = std::make_shared<JVar>(JVar{JVar::T::Obj});
     auto result = DispatchHost([root, body, update](HostJob& job) {
@@ -2209,6 +2298,7 @@ void HandleTool(const std::string& path, const std::string& body, ToolResponse& 
     else if (path == "/catalog/describe") ToolCatalogDescribe(parsed, response);
     else if (path == "/api/read") ToolApiRead(parsed, response);
     else if (path == "/api/invoke") ToolApiInvoke(parsed, response);
+    else if (path == "/records/list" || path == "/group/preview") ToolRecords(parsed, path == "/group/preview", response);
     else if (path == "/group/read" || path == "/group/update") ToolGroup(parsed, path == "/group/update", response);
     else if (path == "/config/read") ToolConfigRead(parsed, response);
     else if (path == "/config/update") ToolConfigUpdate(parsed, response);
