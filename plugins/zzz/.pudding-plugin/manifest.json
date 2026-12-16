@@ -374,34 +374,6 @@
         "exposure": "always",
         "promptVisible": false
       },
-      "runtime.invoke": {
-        "effect": "externalWrite",
-        "risk": "high",
-        "concurrency": "gameExclusive",
-        "concurrencySafe": false,
-        "idempotency": "neverRetry",
-        "modelUsage": "none",
-        "verification": "state",
-        "timeoutMs": 60000,
-        "deferred": true,
-        "exposure": "onDemand",
-        "promptVisible": false,
-        "unattended": "forbidden"
-      },
-      "runtime.release": {
-        "effect": "externalWrite",
-        "risk": "high",
-        "concurrency": "gameExclusive",
-        "concurrencySafe": false,
-        "idempotency": "neverRetry",
-        "modelUsage": "none",
-        "verification": "state",
-        "timeoutMs": 60000,
-        "deferred": true,
-        "exposure": "onDemand",
-        "promptVisible": false,
-        "unattended": "forbidden"
-      },
       "connection.status": {
         "effect": "readOnly",
         "risk": "observe",
@@ -500,35 +472,7 @@
         "promptVisible": false,
         "unattended": "forbidden"
       },
-      "runtime.call": {
-        "effect": "externalWrite",
-        "risk": "high",
-        "concurrency": "gameExclusive",
-        "concurrencySafe": false,
-        "idempotency": "neverRetry",
-        "modelUsage": "none",
-        "verification": "state",
-        "timeoutMs": 60000,
-        "deferred": true,
-        "exposure": "onDemand",
-        "promptVisible": false,
-        "unattended": "forbidden"
-      },
-      "runtime.await": {
-        "effect": "externalWrite",
-        "risk": "high",
-        "concurrency": "gameExclusive",
-        "concurrencySafe": false,
-        "idempotency": "neverRetry",
-        "modelUsage": "none",
-        "verification": "state",
-        "timeoutMs": 60000,
-        "deferred": true,
-        "exposure": "onDemand",
-        "promptVisible": false,
-        "unattended": "forbidden"
-      },
-      "runtime.poll": {
+      "runtime.read": {
         "effect": "readOnly",
         "risk": "observe",
         "concurrency": "readParallel",

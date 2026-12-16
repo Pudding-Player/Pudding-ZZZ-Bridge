@@ -607,7 +607,7 @@
     "name": "runtime.catalog",
     "path": "/runtime/catalog",
     "title": "宿主本体 runtime.catalog",
-    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "description": "发现当前已加载宿主模块的本体成员和来源；静态数据可读，任意方法、构造器及原始字段写入仅供发现，不直接执行。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -641,7 +641,7 @@
     "name": "runtime.describe",
     "path": "/runtime/describe",
     "title": "宿主本体 runtime.describe",
-    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "description": "发现当前已加载宿主模块的本体成员和来源；静态数据可读，任意方法、构造器及原始字段写入仅供发现，不直接执行。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -656,108 +656,31 @@
     }
   },
   {
-    "name": "runtime.invoke",
-    "path": "/runtime/invoke",
-    "title": "宿主本体 runtime.invoke",
-    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
+    "path": "/runtime/read",
+    "name": "runtime.read",
+    "title": "读取本体数据字段",
+    "description": "仅静态数据字段可读；不执行属性 getter、方法、构造器或字段写入。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "methodId": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
         },
         "catalogVersion": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "arguments": {
-          "type": "object"
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
         }
       },
       "required": [
         "methodId",
-        "catalogVersion",
-        "arguments"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "runtime.release",
-    "path": "/runtime/release",
-    "title": "宿主本体 runtime.release",
-    "description": "直接访问已加载宿主的真实公共对象、字段、属性、方法、构造器及对象引用，不以既有业务工具或 MCP 为边界。",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "objectId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "objectId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "path": "/runtime/call",
-    "name": "runtime.call",
-    "title": "宿主对象 call",
-    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "objectId": {
-          "type": "string"
-        },
-        "arguments": {
-          "type": "array"
-        },
-        "keywords": {
-          "type": "object"
-        }
-      },
-      "required": [
-        "objectId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "path": "/runtime/await",
-    "name": "runtime.await",
-    "title": "宿主对象 await",
-    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "objectId": {
-          "type": "string"
-        },
-        "loopObjectId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "objectId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "path": "/runtime/poll",
-    "name": "runtime.poll",
-    "title": "宿主对象 poll",
-    "description": "使用本会话真实对象引用调用对象、提交协程或读取异步结果；不执行源码字符串。",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "objectId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "objectId"
+        "catalogVersion"
       ],
       "additionalProperties": false
     }

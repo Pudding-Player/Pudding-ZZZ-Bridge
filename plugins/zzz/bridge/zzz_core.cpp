@@ -1080,6 +1080,13 @@ void ApplyDispatchFailure(const JobHub::Result& result, ToolResponse& response) 
                               "本次未执行，请稍后重试");
 }
 
+void AppendVerification(JVar& target, bool verified, const char* scope) {
+    JVar verification{JVar::T::Obj};
+    verification.obj.emplace_back("status", JVar{JVar::T::Str, false, 0, 0, verified ? "succeeded" : "unknown"});
+    verification.obj.emplace_back("scope", JVar{JVar::T::Str, false, 0, 0, scope});
+    target.obj.emplace_back("verification", std::move(verification));
+}
+
 // 读取运行状态的小闭包（复用于 status / api.read / 轮询）。
 JobHub::Result DispatchStatusProbe(std::shared_ptr<OpContext> data, bool withCatalog) {
     return DispatchHost(
@@ -1486,6 +1493,7 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
         JVar root{JVar::T::Obj};
         root.obj.emplace_back("contextState", JVar{JVar::T::Str, false, 0, 0, *state});
         root.obj.emplace_back("verified", JVar{JVar::T::Bool, *state == wanted});
+        AppendVerification(root, *state == wanted, method.c_str());
         if (*state != wanted) response.status = 409;
         response.json = SerializeJVar(root);
         return;
@@ -1699,7 +1707,12 @@ void ToolApiInvoke(const JVar& body, ToolResponse& response) {
     if (groupRun) root.obj.emplace_back("groupInstanceIndices", catalog.groupInstances);
     JVar verification{JVar::T::Obj};
     verification.obj.emplace_back("status", JVar{JVar::T::Str, false, 0, 0, "succeeded"});
-    verification.obj.emplace_back("scope", JVar{JVar::T::Str, false, 0, 0, "submission"});
+    const bool sameInstance = groupRun ? std::any_of(catalog.groupInstances.arr.begin(), catalog.groupInstances.arr.end(),
+        [&](const auto& item) { return item.i == probe->currentInstance; }) : probe->currentInstance == instanceIdx;
+    const bool sameApplication = probe->currentApp == appId || (groupRun && probe->currentGroup == groupId &&
+        std::any_of(catalog.apps.begin(), catalog.apps.end(), [&](const auto& app) { return app.appId == probe->currentApp && app.defaultGroup && !app.internalApp; }));
+    const bool launched = state.outcome == DispatchOutcome::Executed && state.ok && probe->state == "running" && sameInstance && sameApplication;
+    verification.obj.emplace_back("scope", JVar{JVar::T::Str, false, 0, 0, launched ? "launch" : "submission"});
     root.obj.emplace_back("verification", std::move(verification));
     root.obj.emplace_back("appId", JVar{JVar::T::Str, false, 0, 0, appId});
     root.obj.emplace_back("instanceIdx", JVar{JVar::T::Int, false, instanceIdx});
@@ -1927,7 +1940,7 @@ void ToolGroup(const JVar& body, bool update, ToolResponse& response) {
         auto hash = revision();
         root->obj.emplace_back("groupHash", JVar{JVar::T::Str, false, 0, 0, hash});
         root->obj.emplace_back("items", std::move(items));
-        if (update) root->obj.emplace_back("verified", JVar{JVar::T::Bool, true});
+        if (update) { root->obj.emplace_back("verified", JVar{JVar::T::Bool, true}); AppendVerification(*root, true, "configuration"); }
         return true;
     }, kDispatchWaitMs);
     if (result.outcome != DispatchOutcome::Executed || !result.ok) {
@@ -2197,6 +2210,7 @@ void ToolConfigUpdate(const JVar& body, ToolResponse& response) {
     root.obj.emplace_back("updated", std::move(updated));
     root.obj.emplace_back("configHash", JVar{JVar::T::Str, false, 0, 0, data->newConfigHash});
     root.obj.emplace_back("verified", JVar{JVar::T::Bool, true});
+    AppendVerification(root, true, "configuration");
     response.json = SerializeJVar(root);
 }
 
