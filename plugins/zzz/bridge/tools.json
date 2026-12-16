@@ -174,74 +174,74 @@
     "description": "只修改已加载的一条龙应用组。指定 appId 和 enabled 切换单项，或用 order 提交完整的应用 ID 顺序。排序会让宿主保存临时项目。回读核对后返回新快照，不启动应用。",
     "inputSchema": {
       "type": "object",
+      "properties": {
+        "instanceIdx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "目录中的账号实例编号"
+        },
+        "catalogHash": {
+          "type": "string",
+          "description": "本次目录或 group.read 返回的 catalogHash"
+        },
+        "groupHash": {
+          "type": "string",
+          "description": "本次 group.read 返回的 groupHash"
+        },
+        "appId": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 512,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "instanceIdx",
+        "catalogHash",
+        "groupHash"
+      ],
       "oneOf": [
         {
-          "type": "object",
-          "properties": {
-            "instanceIdx": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "目录中的账号实例编号"
-            },
-            "catalogHash": {
-              "type": "string",
-              "description": "本次目录或 group.read 返回的 catalogHash"
-            },
-            "groupHash": {
-              "type": "string",
-              "description": "本次 group.read 返回的 groupHash"
-            },
-            "appId": {
-              "type": "string"
-            },
-            "enabled": {
-              "type": "boolean"
-            }
-          },
           "required": [
-            "instanceIdx",
-            "catalogHash",
-            "groupHash",
             "appId",
             "enabled"
           ],
-          "additionalProperties": false
+          "not": {
+            "required": [
+              "order"
+            ]
+          }
         },
         {
-          "type": "object",
-          "properties": {
-            "instanceIdx": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "目录中的账号实例编号"
-            },
-            "catalogHash": {
-              "type": "string",
-              "description": "本次目录或 group.read 返回的 catalogHash"
-            },
-            "groupHash": {
-              "type": "string",
-              "description": "本次 group.read 返回的 groupHash"
-            },
-            "order": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 512,
-              "uniqueItems": true
-            }
-          },
           "required": [
-            "instanceIdx",
-            "catalogHash",
-            "groupHash",
             "order"
           ],
-          "additionalProperties": false
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "appId"
+                ]
+              },
+              {
+                "required": [
+                  "enabled"
+                ]
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "additionalProperties": false
     }
   },
   {
