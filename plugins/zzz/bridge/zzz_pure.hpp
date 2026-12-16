@@ -443,6 +443,13 @@ inline std::string ErrorJson(const std::string& code, const std::string& message
     error.obj.emplace_back("message", JVar{JVar::T::Str, false, 0, 0, message});
     JVar root{JVar::T::Obj};
     root.obj.emplace_back("error", std::move(error));
+    // 这些校验在改变宿主之前结束；执行中超时和普通宿主错误保留未知。
+    if (code == "catalog_hash_required" || code == "catalog_hash_mismatch" ||
+        code == "group_hash_mismatch" || code == "config_hash_mismatch" ||
+        code == "bridge_session_changed") {
+        root.obj.emplace_back("submissionStatus", JVar{JVar::T::Str, false, 0, 0, "notSubmitted"});
+        root.obj.emplace_back("executed", JVar{JVar::T::Bool, false});
+    }
     return SerializeJVar(root);
 }
 

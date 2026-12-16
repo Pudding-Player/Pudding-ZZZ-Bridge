@@ -196,7 +196,13 @@ impl Connection {
                 if matches!(
                     value["error"]["code"].as_str(),
                     Some(
-                        "catalog_conflict" | "revision_conflict" | "revision_required" | "conflict"
+                        "catalog_conflict"
+                            | "catalog_hash_mismatch"
+                            | "group_hash_mismatch"
+                            | "config_hash_mismatch"
+                            | "revision_conflict"
+                            | "revision_required"
+                            | "conflict"
                     )
                 ) {
                     let mut rejected = rejected_versions().lock().unwrap();
@@ -206,8 +212,10 @@ impl Connection {
                     if !rejected.contains(&request_key) {
                         rejected.push(request_key);
                     }
-                    if value["error"]["code"] == "catalog_conflict"
-                        && !context_version.is_null()
+                    if matches!(
+                        value["error"]["code"].as_str(),
+                        Some("catalog_conflict" | "catalog_hash_mismatch")
+                    ) && !context_version.is_null()
                         && !rejected.contains(&catalog_key)
                     {
                         if rejected.len() == 64 {
@@ -583,6 +591,65 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     json!({"name":name,"title":description,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
+fn invoke_tool(properties: Value) -> Value {
+    let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("插件策略");
+    let mut choices = Vec::new();
+    let mut conditions = Vec::new();
+    for definition in definitions {
+        let name = definition["name"].as_str().expect("工具名");
+        if matches!(
+            manifest["entry"]["toolExecution"][name]["effect"].as_str(),
+            Some("readOnly" | "internalState")
+        ) {
+            continue;
+        }
+        let aliases = json!([
+            name,
+            format!("tool.{name}"),
+            format!("{}.{name}", profile_text("id")),
+            format!("plugin.{}.{name}", profile_text("id"))
+        ]);
+        let selector = json!({"enum":aliases});
+        choices.push(selector.clone());
+        conditions.push(
+            json!({"if":{"properties":{"methodId":selector},"required":["methodId"]},
+            "then":{"properties":{"arguments":definition["inputSchema"]}}}),
+        );
+    }
+    for (enabled, pattern, schema) in [
+        (
+            profile()["settingCatalog"] == true,
+            r"^setting\..+\.set$",
+            json!({"type":"object","properties":{"value":{},"revision":{"type":"string"}},"required":["value","revision"],"additionalProperties":false}),
+        ),
+        (
+            profile()["taskCatalog"] == true,
+            r"^task\..+\.start$",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+    ] {
+        if enabled {
+            let selector = json!({"pattern":pattern});
+            choices.push(selector.clone());
+            conditions.push(
+                json!({"if":{"properties":{"methodId":selector},"required":["methodId"]},
+                "then":{"properties":{"arguments":schema}}}),
+            );
+        }
+    }
+    let mut definition = tool(
+        "api.invoke",
+        "仅执行写入方法；读取用 api.read。按当前目录版本及该方法原始参数调用，不能用配置 revision 替代 catalogVersion。",
+        properties,
+        &["methodId", "catalogVersion", "arguments"],
+    );
+    definition["inputSchema"]["properties"]["methodId"] =
+        json!({"type":"string","minLength":1,"maxLength":512,"anyOf":choices});
+    definition["inputSchema"]["allOf"] = json!(conditions);
+    definition
+}
+
 fn validate_input(schema: &Value, args: &Value) -> Result<()> {
     let validator = jsonschema::validator_for(schema).map_err(|_| "插件输入契约无效。")?;
     if !validator.is_valid(args) {
@@ -617,7 +684,12 @@ fn tools() -> Value {
             json!({}),
             &[],
         ),
-        tool("api.search", "检索当前宿主的任务、状态接口与全部设置", search, &[]),
+        tool(
+            "api.search",
+            "检索当前宿主的任务、状态接口与全部设置",
+            search,
+            &[],
+        ),
         tool(
             "api.describe",
             "查看宿主运行时方法契约",
@@ -630,12 +702,7 @@ fn tools() -> Value {
             read,
             &["methodId"],
         ),
-        tool(
-            "api.invoke",
-            "按当前目录和修订执行修改或动作；使用 api.read/describe 返回的 catalogVersion 及该方法原始参数，不混用配置 revision",
-            invoke,
-            &["methodId", "catalogVersion", "arguments"],
-        ),
+        invoke_tool(invoke),
     ]);
     json!({"tools":tools})
 }
@@ -846,7 +913,10 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
     }
     let read = method["effect"] == "readOnly";
     if name == "api.read" && !read {
-        return Err("该方法会修改宿主，请使用 api.invoke。".into());
+        return Err("该方法属于写入，本次读取未执行。只查询参数或用法请使用 api.describe；用户明确要求执行时才使用 api.invoke。".into());
+    }
+    if name == "api.invoke" && read {
+        return Err("该方法是只读查询，请使用 api.read；本次没有派发写入。".into());
     }
     let native_contract = method.get("setting").is_none()
         && method.get("taskId").is_none()
@@ -1082,6 +1152,36 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn invoke_schema_rejects_reads_and_checks_nested_write_arguments() {
+        let definitions = tools();
+        let schema = &definitions["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "api.invoke")
+            .unwrap()["inputSchema"];
+        for method in [
+            "tool.status",
+            "tool.config.read",
+            "setting.sample.get",
+            "runtime.any.method",
+        ] {
+            assert!(
+                validate_input(
+                    schema,
+                    &json!({"methodId":method,"catalogVersion":"v","arguments":{}})
+                )
+                .is_err()
+            );
+        }
+        let valid = json!({"methodId":"tool.host.invoke","catalogVersion":"v","arguments":{"planId":"0123456789abcdef0123456789abcdef"}});
+        assert!(validate_input(schema, &valid).is_ok());
+        let mut invalid = valid;
+        invalid["arguments"]["planId"] = json!(7);
+        assert!(validate_input(schema, &invalid).is_err());
+    }
 
     #[test]
     fn bridge_version_requires_the_same_registered_method_and_schema() {

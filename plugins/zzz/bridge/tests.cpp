@@ -230,6 +230,13 @@ void TestResponses() {
     std::string error = ErrorJson("bad_host", "Host \u4e0d\u7b26 \"quoted\"");
     Check(error.find("\"code\":\"bad_host\"") != std::string::npos, "error code json");
     Check(error.find("\\\"quoted\\\"") != std::string::npos, "quote escaped");
+    for (const char* code : {"catalog_hash_mismatch", "group_hash_mismatch", "config_hash_mismatch", "bridge_session_changed"}) {
+        auto rejected = ErrorJson(code, "changed");
+        Check(rejected.find("\"submissionStatus\":\"notSubmitted\"") != std::string::npos, "preflight rejection is not submitted");
+        Check(rejected.find("\"executed\":false") != std::string::npos, "preflight rejection has no effect");
+    }
+    Check(ErrorJson("dispatch_timeout", "unknown").find("notSubmitted") == std::string::npos,
+          "running timeout remains unknown");
     JVar root{JVar::T::Obj};
     root.obj.emplace_back("name", MakeStr("\u4e00\u9f99"));
     std::string serialized = SerializeJVar(root);
