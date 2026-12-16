@@ -93,9 +93,34 @@
     "path": "/api/invoke",
     "name": "native.invoke",
     "title": "运行、暂停、继续或停止",
-    "description": "run 在当前实例运行一个独立应用。runGroup 按宿主已有的一条龙设置及实例范围提交整个组合，先核对 group.read 和目录，不修改设置。两者的 accepted 只代表提交。pause 和 resume 分别确认暂停与继续，stop 仅确认逻辑停止。",
+    "description": "指定一个应用或任务时用 run，必须填目录返回的 appId、当前 instanceIdx 和 catalogHash。只有用户明确要求整个一条龙组合时才用 runGroup，不能在单项参数错误时改跑整组，即使只启用一项。catalogHash 是宿主目录版本，统一 API 网关顶层的 catalogVersion 不能代替它。accepted 只代表提交；pause、resume、stop 分别控制暂停、继续与停止。",
     "inputSchema": {
       "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["run", "runGroup", "pause", "resume", "stop"],
+          "description": "单个应用用 run；runGroup 仅用于明确授权的整组运行"
+        },
+        "catalogHash": {
+          "type": "string",
+          "description": "本次 catalog.search、catalog.describe 或 group.read 返回的 catalogHash；每种 method 都必须填写"
+        },
+        "appId": {
+          "type": "string",
+          "description": "run 必填，来自 catalog.search 的目标应用 ID"
+        },
+        "instanceIdx": {
+          "type": "integer",
+          "description": "run 必填，当前实例编号；不能靠此参数切换账号"
+        },
+        "groupId": {
+          "type": "string",
+          "description": "仅 run 可用，省略沿用默认组；其他组必须已在此应用和当前实例加载"
+        }
+      },
+      "required": ["method", "catalogHash"],
+      "additionalProperties": false,
       "oneOf": [
         {
           "properties": {
