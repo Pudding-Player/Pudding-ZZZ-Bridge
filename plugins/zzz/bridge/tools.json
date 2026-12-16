@@ -93,7 +93,7 @@
     "path": "/api/invoke",
     "name": "native.invoke",
     "title": "运行、暂停、继续或停止",
-    "description": "指定一个应用或任务时用 run，必须填目录返回的 appId、当前 instanceIdx 和 catalogHash。只有用户明确要求整个一条龙组合时才用 runGroup，不能在单项参数错误时改跑整组，即使只启用一项。catalogHash 是宿主目录版本，统一 API 网关顶层的 catalogVersion 不能代替它。accepted 只代表提交；pause、resume、stop 分别控制暂停、继续与停止。",
+    "description": "直接业务入口：method、catalogHash 等参数放在顶层，不套 methodId/arguments 包装，不把参数对象转成字符串；统一包装只属于 api.invoke。指定单个应用用 run，填写目录 appId、当前 instanceIdx、catalogHash。runGroup 仅用于明确授权的整组运行。catalogHash 取宿主目录字段，不能用统一 API 的 catalogVersion 替代。accepted 只代表提交；pause、resume、stop 分别控制暂停、继续与停止。",
     "inputSchema": {
       "type": "object",
       "properties": {
