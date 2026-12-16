@@ -107,12 +107,47 @@ fn load() -> Result<Connection> {
 impl Connection {
     fn request(&self, path: &str, args: &Value, timeout: Duration) -> Result<Value> {
         let write = mutating_path(path);
+        let context_version = if write && path != profile_text("stopPath") {
+            let status = self.status()?;
+            let version = status["catalogVersion"].clone();
+            if !version.is_string() {
+                return Err("当前宿主未返回可核对的目录版本，操作未提交。".into());
+            }
+            for field in ["catalogHash", "catalogVersion"] {
+                if args[field].is_string() && args[field] != version {
+                    return Err("业务参数中的目录版本与当前宿主不一致，未提交；请使用本次宿主目录返回的版本，不使用统一 API 目录版本替代。".into());
+                }
+            }
+            version
+        } else {
+            Value::Null
+        };
+        let catalog_key = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(
+                    self.port,
+                    self.target_pid,
+                    &self.token,
+                    "catalog",
+                    &context_version
+                ))
+                .map_err(|_| "目录凭据无法编码。")?
+            )
+        );
         // 在实际传输层合并别名。新修订或新连接生成不同键，不重发已拒绝的同版本请求。
         let request_key = format!(
             "{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(self.port, self.target_pid, &self.token, path, args))
-                    .map_err(|_| "请求参数无法编码。")?
+                serde_json::to_vec(&(
+                    self.port,
+                    self.target_pid,
+                    &self.token,
+                    path,
+                    args,
+                    &context_version
+                ))
+                .map_err(|_| "请求参数无法编码。")?
             )
         );
         if write && rejected_versions().lock().unwrap().contains(&request_key) {
@@ -120,6 +155,12 @@ impl Connection {
                 "相同目标和配置版本的请求已被宿主拒绝，未重复发出；需要新的修订证据后才能提交。"
                     .into(),
             );
+        }
+        if write
+            && !context_version.is_null()
+            && rejected_versions().lock().unwrap().contains(&catalog_key)
+        {
+            return Err("当前宿主目录版本已被明确拒绝，未通过其他参数或保存入口重提；实际目录版本变化后才能再次提交。".into());
         }
         pace_request();
         let agent = ureq::Agent::config_builder()
@@ -164,6 +205,15 @@ impl Connection {
                     }
                     if !rejected.contains(&request_key) {
                         rejected.push(request_key);
+                    }
+                    if value["error"]["code"] == "catalog_conflict"
+                        && !context_version.is_null()
+                        && !rejected.contains(&catalog_key)
+                    {
+                        if rejected.len() == 64 {
+                            rejected.remove(0);
+                        }
+                        rejected.push(catalog_key);
                     }
                 }
             }
@@ -1061,72 +1111,118 @@ mod tests {
 
     #[test]
     fn rejected_version_is_not_resent_by_another_connection_wrapper() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let count = Arc::new(AtomicUsize::new(0));
-        let seen = count.clone();
-        let server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while seen.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut reader = io::BufReader::new(&mut stream);
-                let mut length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" {
-                        break;
+        for catalog_conflict in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let count = Arc::new(AtomicUsize::new(0));
+            let seen = count.clone();
+            let version = Arc::new(AtomicUsize::new(1));
+            let live_version = version.clone();
+            let server = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while seen.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut reader = io::BufReader::new(&mut stream);
+                    let mut first_line = String::new();
+                    reader.read_line(&mut first_line).unwrap();
+                    let status_request = first_line.split_whitespace().nth(1) == Some("/status");
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
                     }
-                    if let Some((name, value)) = line.split_once(':')
-                        && name.eq_ignore_ascii_case("content-length")
-                    {
-                        length = value.trim().parse().unwrap();
-                    }
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    drop(reader);
+                    let (status, body) = if status_request {
+                        let version = format!("catalog-{}", live_version.load(Ordering::SeqCst));
+                        (
+                            200,
+                            json!({"catalogVersion":version,"catalogHash":version}).to_string(),
+                        )
+                    } else {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        (409, json!({"error":{"code":if catalog_conflict {"catalog_conflict"}else{"revision_conflict"},"message":"未保存"},"submissionStatus":"notSubmitted","executed":false}).to_string())
+                    };
+                    write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
-                drop(reader);
-                seen.fetch_add(1, Ordering::SeqCst);
-                let body = r#"{"error":{"code":"revision_conflict","message":"未保存"},"submissionStatus":"notSubmitted","executed":false}"#;
-                write!(stream,"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            }
-        });
-        let connection = || Connection {
-            port,
-            token: "isolated-version-000000000000000000000000".into(),
-            target_pid: 1,
-        };
-        let args = json!({"key":"sample","revision":"v1","value":false});
-        POSSIBLE_WRITES.with(|n| n.set(0));
-        assert!(
-            connection()
+            });
+            let connection = || Connection {
+                port,
+                token: format!("isolated-version-{catalog_conflict}-000000000000000000000000"),
+                target_pid: 1,
+            };
+            let args =
+                json!({"key":"sample","revision":"v1","catalogHash":"catalog-1","value":false});
+            POSSIBLE_WRITES.with(|n| n.set(0));
+            let mut wrong = args.clone();
+            wrong["catalogHash"] = json!("api-directory-is-not-host-version");
+            assert!(
+                connection()
+                    .request("/config/write", &wrong, Duration::from_secs(2))
+                    .is_err()
+            );
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                0,
+                "无效目录参数必须在写请求前拒绝"
+            );
+            assert!(
+                connection()
+                    .request("/config/write", &args, Duration::from_secs(2))
+                    .is_err()
+            );
+            let duplicate = connection()
                 .request("/config/write", &args, Duration::from_secs(2))
-                .is_err()
-        );
-        let duplicate = connection()
-            .request("/config/write", &args, Duration::from_secs(2))
-            .unwrap_err();
-        assert!(duplicate.contains("未重复发出"));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert_eq!(POSSIBLE_WRITES.with(|n| n.get()), 0);
-        let mut fresh = args;
-        fresh["revision"] = json!("v2");
-        assert!(
-            connection()
-                .request("/config/write", &fresh, Duration::from_secs(2))
-                .is_err()
-        );
-        server.join().unwrap();
-        assert_eq!(
-            count.load(Ordering::SeqCst),
-            2,
-            "新修订必须重新提交给宿主校验"
-        );
+                .unwrap_err();
+            assert!(duplicate.contains("未重复发出"));
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            assert_eq!(POSSIBLE_WRITES.with(|n| n.get()), 0);
+            if catalog_conflict {
+                let mut changed = args.clone();
+                changed["value"] = json!(true);
+                let alternative = connection()
+                    .request("/config/update", &changed, Duration::from_secs(2))
+                    .unwrap_err();
+                assert!(alternative.contains("目录版本已被明确拒绝"));
+                assert_eq!(
+                    count.load(Ordering::SeqCst),
+                    1,
+                    "不能换写入口或补丁绕过同版本拒绝"
+                );
+            }
+            let mut fresh = args;
+            fresh["revision"] = json!("v2");
+            if catalog_conflict {
+                version.store(2, Ordering::SeqCst);
+                fresh["catalogHash"] = json!("catalog-2");
+            }
+            assert!(
+                connection()
+                    .request("/config/write", &fresh, Duration::from_secs(2))
+                    .is_err()
+            );
+            server.join().unwrap();
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                2,
+                "新修订必须重新提交给宿主校验"
+            );
+        }
     }
 }
