@@ -18,5 +18,6 @@
   ],
   "settingCatalog": false,
   "taskCatalog": false,
+  "applicationCatalog": true,
   "servicePort": 23001
 }
