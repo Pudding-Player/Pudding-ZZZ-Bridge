@@ -19,5 +19,6 @@
   "settingCatalog": false,
   "taskCatalog": false,
   "applicationCatalog": true,
+  "operationRegistry": true,
   "servicePort": 23001
 }
