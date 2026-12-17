@@ -7,6 +7,8 @@ alwaysLoad: true
 ---
 # 绝区零一条龙使用约定
 
+在 api.search 指定 group=tools 可离线查全部注册工具。对 registered.* 用 api.describe 取得说明、参数与策略，再按 agentTool 直接调用。实时成员以 inputSchema 为调用契约，hostInputSchema 只供核对原始签名。注册、内部应用、可独立运行是三种判断。暂停和恢复要指定目标状态，暂停时仍占用执行器；停止回执后另核对线程状态。
+
 用 api.search 按应用名搜索，group=tasks 只列启动入口，group=settings 只列配置，group=runtime 只查本体。单项和整组以条目 runMethod 为准，不能互换。按 api.describe 的参数和条目 catalogVersion 调用 task.<应用 ID>.start。app.<应用 ID>.config.get/set 使用明确的实例及组，更新还需读取时的 configHash。目录列出的配置入口不保证对应实例已加载配置。
 
 用户只要求空闲时启动，查到运行中或暂停就说明占用并结束。除非明确要求等待，不轮询、不切换到其他接口启动。

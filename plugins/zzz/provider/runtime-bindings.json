@@ -1,0 +1,75 @@
+{
+  "runtime.context.run_context.get_config": [
+    "config.read",
+    "按应用、账号实例与应用组读取已经加载的配置视图，保留 configHash，不创建缺失的配置。"
+  ],
+  "runtime.context.run_context.get_run_record": [
+    "records.list",
+    "按实例和应用查已加载的运行记录。历史成功不代表当前周期完成。"
+  ],
+  "runtime.context.run_context.run_application": [
+    "native.invoke",
+    "启动当前账号下的一项独立应用。用目录返回的 appId 和 instanceIdx，回执只确认发起。",
+    "run"
+  ],
+  "runtime.context.run_context.run_application_async": [
+    "native.invoke",
+    "向宿主调度器提交独立应用。用本次记录核对执行，不能根据提交返回值判断业务成功。",
+    "run"
+  ],
+  "runtime.context.run_context.stop_running": [
+    "native.invoke",
+    "结束当前应用的运行状态，等待宿主确认。逻辑停止和工作线程结束可能不同步。",
+    "stop"
+  ],
+  "runtime.context.run_context.switch_context_pause_and_run": [
+    "native.invoke",
+    "指定想达到的暂停或运行状态，桥先读现状再决定是否切换，防止重复切换。",
+    "toggle"
+  ],
+  "runtime.context.run_context.is_context_stop.get": [
+    "native.read",
+    "当前上下文是否空闲。暂停期间仍有占用，不可作为新任务启动条件。",
+    "stop?"
+  ],
+  "runtime.context.run_context.is_context_pause.get": [
+    "native.read",
+    "当前任务是否处于暂停状态，用于判断能否继续。",
+    "pause?"
+  ],
+  "runtime.context.run_context.is_context_running.get": [
+    "native.read",
+    "查询当前上下文是否处于运行态，不把已暂停算作正在执行。",
+    "running?"
+  ],
+  "runtime.context.run_context.run_status_text.get": [
+    "native.read",
+    "将当前上下文状态显示为空闲、运行中或暂停中。",
+    "state"
+  ],
+  "runtime.context.run_context.get_application_name": [
+    "catalog.search",
+    "按应用注册编号读取显示名，未注册时返回未找到。",
+    "appName"
+  ],
+  "runtime.context.run_context.is_app_registered": [
+    "catalog.search",
+    "查询应用是否在当前实例的工厂注册表内，包括不能独立启动的内部应用。",
+    "registered"
+  ],
+  "runtime.context.run_context.is_app_internal": [
+    "catalog.search",
+    "判断应用是否仅允许由内部固定入口调用，未注册的应用返回假。",
+    "internalApp"
+  ],
+  "runtime.context.run_context.is_app_standalone_available": [
+    "catalog.search",
+    "判断是否已注册且允许独立选择，未注册或内部应用均返回假。",
+    "standalone"
+  ],
+  "runtime.context.run_context.is_app_need_notify": [
+    "catalog.search",
+    "按注册信息判断当前应用是否要求通知，不读取用户全局通知开关。",
+    "needNotify"
+  ]
+}
