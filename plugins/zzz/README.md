@@ -192,9 +192,11 @@ plugins\zzz\bridge\build.cmd --test   # 只构建纯测试 exe，不在本地运
 
 ## 本体对象与调用
 
-`runtime.*` 直接枚举当前已加载宿主自有模块、对象、方法、构造器和字段，包含内部业务成员。目录生成不调用业务 getter，也不创建业务对象。目录保留完整发现范围；静态数据字段可通过 runtime.read 读取。仅发现的任意方法、构造器和字段写入均标记为不可直接执行。
+`runtime.*` 枚举宿主自有模块、对象、方法、构造器和字段。搜索不调用业务 getter、不创建对象。`api.describe` 返回真实参数契约；直接数据用 `api.read`，方法、构造器、属性求值及字段写入用 `api.invoke` 并携带本条目的 `catalogVersion`。字段写入还需要当前 `valueVersion`，回读只证明内存状态；持久化应调用宿主保存方法。未支持的描述符保留不可调用原因。
 
-执行和保存统一经已核对的业务入口。配置修改保留修订检查、宿主正式 setter 和完整回读；生产工具不提供通用方法执行、构造器、异步调度或原始字段写入。
+参数可以按宿主参数名传递，或使用 `{$args: [...], $kwargs: {...}}` 传递位置及关键字参数。复杂返回值以 `{$object: objectId}` 保存在当前宿主会话，可用于后续参数。`runtime.objects.call/await/poll/release` 依次支持调用返回对象、提交协程、查询异步结果及释放引用。协程复用宿主当前事件循环，也可传入已获取的 `loopObjectId`；不会新建事件循环。`runtime.modules.import` 可显式加载宿主自有模块，加载会执行其初始化代码，随后刷新目录。不会接受 Python 源码字符串。
+
+已有任务与设置专用接口继续提供实例、修订及运行回执检查。`relatedBusinessCall` 只是相关业务入口参考，不替换本体签名。方法返回与游戏任务完成分别核对；结果未知时不自动重放。
 
 独立构建入口为 bridge/build.cmd --production，包含本插件 provider。公共运行时输入由主仓 packages/bridge-disclosure 生成并提交，独立桥仓使用已提交的 generated 文件。
 

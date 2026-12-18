@@ -2328,7 +2328,7 @@ void HandleTool(const std::string& path, const std::string& body, ToolResponse& 
         auto args = d::Object::Parse(winrt::to_hstring(body)); auto output = std::make_shared<d::Object>();
         auto result = DispatchHost([path, args, output](HostJob& job) {
             if (!g_state.host.LocateContext(job)) return false;
-            static auto* runtime = new d::PythonRuntime<PyObject>(FindLoadedPython(), {"zzz_od", "one_dragon"});
+            static auto* runtime = new d::PythonRuntime<PyObject>(FindLoadedPython(), {"zzz_od", "one_dragon", "one_dragon_qt", "onnxocr"});
             *output = runtime->Handle(path, args, {{"context", g_state.host.ctx}}); return true;
         }, 30000);
         if (result.outcome != DispatchOutcome::Executed || !result.ok) { ApplyDispatchFailure(result, response); return; }

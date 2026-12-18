@@ -99,7 +99,13 @@
       "properties": {
         "method": {
           "type": "string",
-          "enum": ["run", "runGroup", "pause", "resume", "stop"],
+          "enum": [
+            "run",
+            "runGroup",
+            "pause",
+            "resume",
+            "stop"
+          ],
           "description": "单个应用用 run；runGroup 仅用于明确授权的整组运行"
         },
         "catalogHash": {
@@ -119,7 +125,10 @@
           "description": "仅 run 可用，省略沿用默认组；其他组必须已在此应用和当前实例加载"
         }
       },
-      "required": ["method", "catalogHash"],
+      "required": [
+        "method",
+        "catalogHash"
+      ],
       "additionalProperties": false,
       "oneOf": [
         {
@@ -632,7 +641,7 @@
     "name": "runtime.catalog",
     "path": "/runtime/catalog",
     "title": "宿主本体 runtime.catalog",
-    "description": "发现当前已加载宿主模块的本体成员和来源；静态数据可读，任意方法、构造器及原始字段写入仅供发现，不直接执行。",
+    "description": "发现当前宿主自有模块中的方法、构造器、属性与字段；详情返回真实参数及可调用状态。通过 api.read 或 api.invoke 按读写类别执行。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -666,7 +675,7 @@
     "name": "runtime.describe",
     "path": "/runtime/describe",
     "title": "宿主本体 runtime.describe",
-    "description": "发现当前已加载宿主模块的本体成员和来源；静态数据可读，任意方法、构造器及原始字段写入仅供发现，不直接执行。",
+    "description": "发现当前宿主自有模块中的方法、构造器、属性与字段；详情返回真实参数及可调用状态。通过 api.read 或 api.invoke 按读写类别执行。",
     "inputSchema": {
       "type": "object",
       "properties": {
