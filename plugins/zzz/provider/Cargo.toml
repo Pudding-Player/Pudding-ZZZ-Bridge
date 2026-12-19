@@ -1,6 +1,6 @@
 [package]
 name = "pudding-zzz-provider"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 publish = false
 
@@ -15,7 +15,7 @@ sha2 = "0.10"
 jsonschema = { version = "0.33", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
 
 [profile.release]
 strip = true

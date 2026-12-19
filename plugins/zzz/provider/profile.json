@@ -1,5 +1,28 @@
 {
   "id": "zzz",
+  "launcher": {
+    "name": "绝区零一条龙",
+    "folders": [
+      "tools/ZenlessZoneZero-OneDragon",
+      "Program Files/ZenlessZoneZero-OneDragon",
+      "ZenlessZoneZero-OneDragon",
+      "Games/ZenlessZoneZero-OneDragon"
+    ],
+    "files": [
+      "src/zzz_od/gui/app.py",
+      "src/one_dragon/version.py"
+    ],
+    "programs": [
+      "OneDragon-RuntimeLauncher.exe",
+      "OneDragon-Launcher.exe",
+      "OneDragon.exe"
+    ],
+    "python": [
+      ".venv/Scripts/pythonw.exe",
+      "target/python-env/Scripts/pythonw.exe"
+    ],
+    "module": "zzz_od.gui.app"
+  },
   "dll": "zzz_bridge.dll",
   "injector": "zzz_injector.exe",
   "tokenEnvironment": "ZZZ_BRIDGE_TOKEN",
@@ -8,6 +31,8 @@
   "processNames": [
     "python.exe",
     "pythonw.exe",
+    "OneDragon-RuntimeLauncher.exe",
+    "OneDragon-Launcher.exe",
     "OneDragon.exe",
     "ZenlessZoneZero-OneDragon.exe"
   ],

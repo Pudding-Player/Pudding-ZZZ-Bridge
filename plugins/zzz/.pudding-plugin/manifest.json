@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "zzz",
   "name": "绝区零一条龙",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/zzz.json",
   "description": "查询应用、实例和运行记录，预览一条龙的轮换顺序，管理应用组并执行任务。",
   "officialSource": {
@@ -13,7 +13,7 @@
     "bytes": 21611935,
     "sha256": "0cb21e92c8a364be413af773a7bcbae349a6e0378aebdcb1db026ed144467a76",
     "urls": [
-      "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.6.0/zzz-0.6.0-source.tar.gz",
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.7.0/zzz-0.7.0-source.tar.gz",
       "https://codeload.github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/tar.gz/919db6c22235841bb5e4ab60018b345285ab16db"
     ]
   },
@@ -438,7 +438,7 @@
         "idempotency": "neverRetry",
         "modelUsage": "none",
         "verification": "state",
-        "timeoutMs": 60000,
+        "timeoutMs": 95000,
         "deferred": true,
         "exposure": "onDemand",
         "promptVisible": false,
