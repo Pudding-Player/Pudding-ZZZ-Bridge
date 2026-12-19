@@ -4,7 +4,8 @@
   "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/zzz-v0.7.0+1",
   "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.7.0+1/zzz-0.7.0+1-win-x64.zip",
   "notes": [
-    "按实际轮换次序预览各实例已启用的应用，标出尚未加载的实例。",
-    "按实例和应用查询已加载的运行记录。"
+    "连接时可自动启动一条龙，有本机服务运行环境时可在后台启动。",
+    "按账号和应用组加载独立配置，区分应用自己的设置与共享设置。",
+    "支持查询当前可用的操作和参数，分别运行单项应用或整组任务。"
   ]
 }
