@@ -2,6 +2,7 @@
   "id": "zzz",
   "launcher": {
     "name": "绝区零一条龙",
+    "runtimeLauncher": "OneDragon-RuntimeLauncher.exe",
     "folders": [
       "tools/ZenlessZoneZero-OneDragon",
       "Program Files/ZenlessZoneZero-OneDragon",
@@ -21,7 +22,8 @@
       ".venv/Scripts/pythonw.exe",
       "target/python-env/Scripts/pythonw.exe"
     ],
-    "module": "zzz_od.gui.app"
+    "module": "zzz_od.gui.app",
+    "backgroundModule": "zzz_od.backend.entry.server"
   },
   "dll": "zzz_bridge.dll",
   "injector": "zzz_injector.exe",

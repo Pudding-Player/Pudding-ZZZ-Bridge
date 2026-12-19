@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "zzz",
   "name": "绝区零一条龙",
-  "version": "0.7.0",
+  "version": "0.7.0+1",
   "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/zzz.json",
   "description": "查询应用、实例和运行记录，预览一条龙的轮换顺序，管理应用组并执行任务。",
   "officialSource": {
