@@ -484,6 +484,25 @@
         "deferred": true,
         "exposure": "always",
         "promptVisible": false
+      },
+      "config.load": {
+        "effect": "localWrite",
+        "effectIsDynamic": false,
+        "concurrencySafe": false,
+        "risk": "standard",
+        "concurrency": "serial",
+        "idempotency": "neverRetry",
+        "cancellation": "reliable",
+        "verification": "state",
+        "compensation": "none",
+        "timeoutMs": 20000,
+        "unattended": "forbidden",
+        "maxResultChars": 48000,
+        "modelUsage": "none",
+        "deferred": true,
+        "alwaysLoad": false,
+        "exposure": "afterRead",
+        "promptVisible": false
       }
     },
     "toolAliases": {
@@ -501,7 +520,8 @@
       "group.read": "zzz.http.group.read",
       "group.update": "zzz.http.group.update",
       "native.read": "zzz.http.api.read",
-      "native.invoke": "zzz.http.api.invoke"
+      "native.invoke": "zzz.http.api.invoke",
+      "config.load": "zzz.http.config.load"
     }
   },
   "controls": {

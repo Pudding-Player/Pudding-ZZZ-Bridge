@@ -8,7 +8,7 @@
 // 排队超时跳过、执行中超时如实报 unknown，绝不自动重试。
 //
 // 配置端只读 factory._config_cache[f"{instance_idx}_{group_id}"] 真实缓存，
-// 不调用 get_config 懒创建，保证只读操作不落盘。
+// 只读入口不调用 get_config 懒创建；显式 config.load 通过官方工厂加载配置。
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -426,6 +426,7 @@ PyRef DictValue(PyObject* dict, const std::string& key) {
 struct AppEntry {
     std::string appId, appName;
     bool defaultGroup = false, internalApp = false, needNotify = false;
+    bool supportsConfig = false;
 };
 
 struct InstanceEntry {
@@ -464,6 +465,7 @@ struct CatalogData {
             item.obj.emplace_back("appId", JVar{JVar::T::Str, false, 0, 0, app.appId});
             item.obj.emplace_back("internalApp", JVar{JVar::T::Bool, app.internalApp});
             item.obj.emplace_back("defaultGroup", JVar{JVar::T::Bool, app.defaultGroup});
+            item.obj.emplace_back("supportsConfig", JVar{JVar::T::Bool, app.supportsConfig});
             appsVar.arr.push_back(std::move(item));
         }
         JVar instancesVar{JVar::T::Arr};
@@ -652,6 +654,7 @@ struct HostReflector {
             auto internal = Get(factory, "internal_app");
             entry.internalApp = !TypeIs(internal.get(), g_py.pyBoolType) || g_py.PyObject_IsTrue(internal.get()) == 1;
             entry.needNotify = Flag(factory, "need_notify");
+            entry.supportsConfig = SupportsConfig(factory);
             out.apps.push_back(std::move(entry));
         }
         g_py.Py_DecRef(factories);
@@ -846,9 +849,19 @@ struct HostReflector {
         return nullptr;
     }
 
+    // 比较真实工厂方法身份，不把抽象基类的抛错占位方法当成配置能力。
+    bool SupportsConfig(PyObject* factory) {
+        auto module = DictValue(g_py.PyImport_GetModuleDict(), "one_dragon.base.operation.application.application_factory");
+        auto base = Get(module.get(), "ApplicationFactory");
+        auto placeholder = Get(base.get(), "create_config");
+        auto bound = Get(factory, "create_config");
+        auto implementation = Get(bound.get(), "__func__");
+        return implementation && placeholder && implementation.get() != placeholder.get();
+    }
+
     // 只读真实缓存 factory._config_cache[f"{instance_idx}_{group_id}"]；
     PyObject* CachedConfig(HostJob& job, const std::string& appId, long long instanceIdx,
-                           const std::string& groupId) {
+                           const std::string& groupId, bool load = false) {
         PyRef run(RunContext(job));
         if (!run) return nullptr;
         auto factories = Get(run.get(), "_application_factory_map");
@@ -863,8 +876,37 @@ struct HostReflector {
             return nullptr;
         }
         auto config = DictValue(cache.get(), std::to_string(instanceIdx) + "_" + groupId);
+        if (!config && load && SupportsConfig(factory.get())) {
+            if (State(run.get()) != "stop") {
+                job.Fail(409, "host_busy", "请在宿主空闲时加载应用配置，未启动任务。");
+                return nullptr;
+            }
+            auto getter = Get(factory.get(), "get_config");
+            PyRef args(g_py.PyTuple_New(2));
+            if (!getter || !args) {
+                job.Fail(503, "host_incompatible", "宿主缺少配置加载方法");
+                return nullptr;
+            }
+            auto index = g_py.PyLong_FromLongLong(instanceIdx);
+            auto group = g_py.PyUnicode_FromString(groupId.c_str());
+            if (!index || !group) {
+                if (index) g_py.Py_DecRef(index);
+                if (group) g_py.Py_DecRef(group);
+                g_py.PyErr_Clear();
+                job.Fail(500, "config_load_failed", "无法构造配置加载参数，未启动任务。");
+                return nullptr;
+            }
+            g_py.PyTuple_SetItem(args.get(), 0, index);
+            g_py.PyTuple_SetItem(args.get(), 1, group);
+            config.reset(g_py.PyObject_CallObject(getter.get(), args.get()));
+            if (!config || config.get() == g_py.pyNone) {
+                g_py.PyErr_Clear();
+                job.Fail(422, "config_unavailable", "宿主工厂未返回应用配置，未启动任务。");
+                return nullptr;
+            }
+        }
         if (!config) {
-            job.Fail(422, "config_not_cached", "所选实例和分组尚未加载这项应用的配置。");
+            job.Fail(422, "config_not_cached", "请先用 config.load 加载所选实例和分组的应用配置。共享设置通过 runtime 目录查询。");
             return nullptr;
         }
         return config.release();
@@ -1198,6 +1240,7 @@ void ToolCatalogSearch(const JVar& body, ToolResponse& response) {
         item.obj.emplace_back("defaultGroup", JVar{JVar::T::Bool, app.defaultGroup});
         item.obj.emplace_back("internalApp", JVar{JVar::T::Bool, app.internalApp});
         item.obj.emplace_back("needNotify", JVar{JVar::T::Bool, app.needNotify});
+        item.obj.emplace_back("supportsConfig", JVar{JVar::T::Bool, app.supportsConfig});
         item.obj.emplace_back("runMethod", groupEntry ? JVar{JVar::T::Str, false, 0, 0, "runGroup"} :
                               app.internalApp ? JVar{} : JVar{JVar::T::Str, false, 0, 0, "run"});
         apps.arr.push_back(std::move(item));
@@ -1976,17 +2019,30 @@ bool ParseConfigTarget(const JVar& body, std::string& appId, long long& instance
     return true;
 }
 
-void ToolConfigRead(const JVar& body, ToolResponse& response) {
+void ToolConfigRead(const JVar& body, ToolResponse& response, bool load = false) {
+    std::string expected;
+    if (load) {
+        CatalogData catalog;
+        if (!CheckCatalogHash(body, catalog, response)) return;
+        expected = catalog.Hash();
+    }
     std::string appId, groupId;
     long long instanceIdx = -1;
     if (!ParseConfigTarget(body, appId, instanceIdx, groupId, response)) return;
     auto data = std::make_shared<OpContext>();
     JobHub::Result result = DispatchHost(
-        [data, appId, instanceIdx, groupId](HostJob& job) {
+        [data, appId, instanceIdx, groupId, load, expected](HostJob& job) {
+            if (load && !RecheckCatalog(job, expected)) return false;
             HostReflector& host = g_state.host;
             if (!host.CollectCatalog(job, data->catalog)) return false;
             if (!data->catalog.HasInstance(instanceIdx)) return job.Fail(422, "unknown_instance", "实例不存在");
-            PyRef config(host.CachedConfig(job, appId, instanceIdx, groupId));
+            if (load && groupId != data->catalog.defaultGroupId) {
+                auto manager = host.Get(host.ctx, "app_group_manager");
+                auto groups = host.Get(manager.get(), "_config_cache");
+                if (!DictValue(groups.get(), std::to_string(instanceIdx) + "_" + groupId))
+                    return job.Fail(422, "unknown_group", "只能加载默认组或宿主已登记的配置组。");
+            }
+            PyRef config(host.CachedConfig(job, appId, instanceIdx, groupId, load));
             if (!config) return false;
             auto values = host.Get(config.get(), "data");
             data->keyed = TypeIs(values.get(), g_py.pyDictType);
@@ -2355,6 +2411,7 @@ void HandleTool(const std::string& path, const std::string& body, ToolResponse& 
     else if (path == "/records/list" || path == "/group/preview") ToolRecords(parsed, path == "/group/preview", response);
     else if (path == "/group/read" || path == "/group/update") ToolGroup(parsed, path == "/group/update", response);
     else if (path == "/config/read") ToolConfigRead(parsed, response);
+    else if (path == "/config/load") ToolConfigRead(parsed, response, true);
     else if (path == "/config/update") ToolConfigUpdate(parsed, response);
     else if (path == "/bridge/stop") {
         // 管理路由：只停桥的 HTTP 服务与引用，绝不结束宿主进程。

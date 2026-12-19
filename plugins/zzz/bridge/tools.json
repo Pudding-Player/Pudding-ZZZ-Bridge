@@ -305,6 +305,36 @@
     }
   },
   {
+    "path": "/config/load",
+    "name": "config.load",
+    "title": "加载应用配置",
+    "description": "通过宿主官方工厂显式加载所选实例和分组的独立应用配置并回读，可能创建默认配置文件，不启动任务。没有独立配置的应用应从 runtime 查询共享设置。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string"
+        },
+        "instanceIdx": {
+          "type": "integer"
+        },
+        "groupId": {
+          "type": "string",
+          "description": "应用组 ID，省略时为 one_dragon"
+        },
+        "catalogHash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "appId",
+        "instanceIdx",
+        "catalogHash"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "path": "/config/update",
     "name": "config.update",
     "title": "修改应用配置",
